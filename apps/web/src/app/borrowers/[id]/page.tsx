@@ -10,7 +10,7 @@ import { valuationHistory } from "@/lib/borrower-valuation";
 import { redirect } from "next/navigation";
 import { borrowerDetail } from "@/lib/borrowers";
 import { UNOBSERVED_BORROWER } from "@/lib/states";
-import { requireAuthenticatedUser } from "@/server/auth/access";
+import { requireAdmin } from "@/server/auth/access";
 import { loadCanonicalLegalEntityId } from "@/server/consolidations";
 import { loadBorrowerComparisonsAndRefinancing, loadBorrowerMaturityObservations, loadBorrowerMaturitySummary, loadBorrowerMaturityYears, loadBorrowerObservationsForEntity, loadBorrowerPositionObservations, loadBorrowerPositionValuation, loadComparisonFieldTrace, loadLegalEntityIdentifiers, loadPositionResearchFields } from "@/server/load-borrowers";
 
@@ -21,7 +21,7 @@ export default async function BorrowerPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requireAuthenticatedUser();
+  await requireAdmin();
   const { id } = await params;
   const { canonicalId, error: canonicalError } = await loadCanonicalLegalEntityId(id);
   if (canonicalError) return <p className="text-sm">{canonicalError}</p>;

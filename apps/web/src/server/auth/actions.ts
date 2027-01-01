@@ -6,10 +6,10 @@ import {
   CODE_SENT_MESSAGE,
   INVALID_CODE_MESSAGE,
   INVALID_EMAIL_MESSAGE,
+  LANDING_PATH,
   LOGIN_PATH,
   OAUTH_FAILED_MESSAGE,
   SEND_FAILED_MESSAGE,
-  SIGNED_IN_PATH,
   VERIFY_FAILED_MESSAGE,
   normalizeCode,
   normalizeEmail,
@@ -51,7 +51,7 @@ export async function verifyOtp(email: string, token: string): Promise<AuthActio
     verified = false;
   }
   if (!verified) return { ok: false, error: VERIFY_FAILED_MESSAGE };
-  redirect(SIGNED_IN_PATH);
+  redirect(LANDING_PATH);
 }
 
 // Fixed callback only (oauthCallbackUrl). No browser-supplied redirect target.

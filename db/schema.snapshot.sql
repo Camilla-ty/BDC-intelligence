@@ -1133,6 +1133,35 @@ BEGIN
 END
 $$;
 
+CREATE FUNCTION obs.check_filing_loan_line() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM evidence.evidence e
+    JOIN registry.filing_document_artifact fda ON fda.artifact_id = e.artifact_id
+    JOIN registry.filing_document fd ON fd.id = fda.filing_document_id
+    WHERE e.id = NEW.evidence_id
+      AND e.evidence_level = 'L2_ORIGINAL_FILING'
+      AND e.locator_type = 'HTML_ANCHOR'
+      AND e.html_anchor = 'ix-context-row:' || NEW.filing_context_id
+      AND fd.filing_id = NEW.filing_id
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = 'BDCI1',
+      MESSAGE = 'filing loan line requires an L2 ix-context-row anchor on its own filing';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM registry.current_filing_registrant fr
+    WHERE fr.filing_id = NEW.filing_id AND fr.registrant_link_status = 'LINKED'
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = 'BDCI1',
+      MESSAGE = 'filing loan line requires one registrant linked to its filing';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
 CREATE FUNCTION obs.check_group_member() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
@@ -1599,6 +1628,12 @@ CREATE FUNCTION obs.num_cell_by_label(p_row_id bigint, p_label text) RETURNS tex
 $$;
 
 COMMENT ON FUNCTION obs.num_cell_by_label(p_row_id bigint, p_label text) IS 'NUM projection cells: naive cells for OK rows, sidecar recovered_cells for QUOTED_RECOVERY. Does not change obs.cell_by_label.';
+
+CREATE FUNCTION obs.printed_text_key(p_text text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $_$
+  SELECT regexp_replace(lower(regexp_replace(p_text, '\|[^|]*affiliated[^|]*$', '', 'i')), '[^[:alnum:]]+', '', 'g')
+$_$;
 
 CREATE FUNCTION obs.require_group_member() RETURNS trigger
     LANGUAGE plpgsql
@@ -6927,6 +6962,107 @@ CREATE VIEW obs.current_borrower_name_observation AS
 
 COMMENT ON VIEW obs.current_borrower_name_observation IS 'The head of each borrower-name chain. One position may have several heads when its cells differ. A head is not a legal entity.';
 
+CREATE TABLE obs.filing_loan_line (
+    id bigint NOT NULL,
+    filing_id bigint NOT NULL,
+    report_date date NOT NULL,
+    filing_context_id text NOT NULL,
+    source_fact_id text,
+    identifier_raw text NOT NULL,
+    borrower_text text NOT NULL,
+    instrument_raw text,
+    section_raw text,
+    maturity_state text NOT NULL,
+    maturity_raw text,
+    maturity_year integer,
+    maturity_month integer,
+    maturity_day integer,
+    principal_state text NOT NULL,
+    principal_raw text,
+    principal_amount numeric,
+    principal_currency text,
+    spread_state text NOT NULL,
+    spread_raw text,
+    spread_rate numeric,
+    pik_state text NOT NULL,
+    pik_raw text,
+    pik_rate numeric,
+    evidence_id bigint NOT NULL,
+    rule_version_id bigint NOT NULL,
+    run_id bigint NOT NULL,
+    supersedes_id bigint,
+    supersede_reason text,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT filing_loan_line_borrower_text_check CHECK ((btrim(borrower_text) <> ''::text)),
+    CONSTRAINT filing_loan_line_filing_context_id_check CHECK ((filing_context_id ~ '^[A-Za-z0-9_-]+$'::text)),
+    CONSTRAINT filing_loan_line_identifier_raw_check CHECK ((btrim(identifier_raw) <> ''::text)),
+    CONSTRAINT filing_loan_line_instrument_raw_check CHECK ((btrim(instrument_raw) <> ''::text)),
+    CONSTRAINT filing_loan_line_maturity_day_check CHECK (((maturity_day >= 1) AND (maturity_day <= 31))),
+    CONSTRAINT filing_loan_line_maturity_month_check CHECK (((maturity_month >= 1) AND (maturity_month <= 12))),
+    CONSTRAINT filing_loan_line_maturity_parts CHECK (
+CASE maturity_state
+    WHEN 'DAY'::text THEN (num_nonnulls(maturity_raw, maturity_year, maturity_month, maturity_day) = 4)
+    WHEN 'MONTH'::text THEN ((num_nonnulls(maturity_raw, maturity_year, maturity_month) = 3) AND (maturity_day IS NULL))
+    WHEN 'UNAVAILABLE'::text THEN (num_nonnulls(maturity_raw, maturity_year, maturity_month, maturity_day) = 0)
+    ELSE ((maturity_raw IS NOT NULL) AND (num_nonnulls(maturity_year, maturity_month, maturity_day) = 0))
+END),
+    CONSTRAINT filing_loan_line_maturity_raw_check CHECK ((btrim(maturity_raw) <> ''::text)),
+    CONSTRAINT filing_loan_line_maturity_state_check CHECK ((maturity_state = ANY (ARRAY['DAY'::text, 'MONTH'::text, 'UNAVAILABLE'::text, 'UNRESOLVED'::text]))),
+    CONSTRAINT filing_loan_line_maturity_year_check CHECK (((maturity_year >= 1900) AND (maturity_year <= 2199))),
+    CONSTRAINT filing_loan_line_not_self_superseding CHECK ((supersedes_id IS DISTINCT FROM id)),
+    CONSTRAINT filing_loan_line_pik_parts CHECK ((((pik_state = 'REPORTED'::text) = ((pik_raw IS NOT NULL) AND (pik_rate IS NOT NULL))) AND ((pik_state = 'REPORTED'::text) OR (num_nonnulls(pik_raw, pik_rate) = 0)))),
+    CONSTRAINT filing_loan_line_pik_state_check CHECK ((pik_state = ANY (ARRAY['REPORTED'::text, 'NOT_TAGGED'::text, 'MULTIPLE_VALUES'::text]))),
+    CONSTRAINT filing_loan_line_principal_currency_check CHECK ((principal_currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT filing_loan_line_principal_parts CHECK ((((principal_state = 'REPORTED'::text) = ((principal_raw IS NOT NULL) AND (principal_amount IS NOT NULL))) AND ((principal_state = 'REPORTED'::text) OR (num_nonnulls(principal_raw, principal_amount, principal_currency) = 0)))),
+    CONSTRAINT filing_loan_line_principal_state_check CHECK ((principal_state = ANY (ARRAY['REPORTED'::text, 'NOT_TAGGED'::text, 'MULTIPLE_VALUES'::text]))),
+    CONSTRAINT filing_loan_line_section_raw_check CHECK ((btrim(section_raw) <> ''::text)),
+    CONSTRAINT filing_loan_line_source_fact_id_check CHECK ((source_fact_id ~ '^[A-Za-z0-9_.-]+$'::text)),
+    CONSTRAINT filing_loan_line_spread_parts CHECK ((((spread_state = 'REPORTED'::text) = ((spread_raw IS NOT NULL) AND (spread_rate IS NOT NULL))) AND ((spread_state = 'REPORTED'::text) OR (num_nonnulls(spread_raw, spread_rate) = 0)))),
+    CONSTRAINT filing_loan_line_spread_state_check CHECK ((spread_state = ANY (ARRAY['REPORTED'::text, 'NOT_TAGGED'::text, 'MULTIPLE_VALUES'::text])))
+);
+
+COMMENT ON TABLE obs.filing_loan_line IS 'Append-only. One loan-like investment context of one periodic filing at its period end. borrower_text is printed text, not a resolved legal entity. NOT_TAGGED is not zero.';
+
+COMMENT ON COLUMN obs.filing_loan_line.source_fact_id IS 'The id attribute of a tagged number on the printed row. It opens the filing at that row.';
+
+COMMENT ON COLUMN obs.filing_loan_line.evidence_id IS 'L2 HTML_ANCHOR ix-context-row:<filing_context_id> on the filing primary document.';
+
+CREATE VIEW obs.current_filing_loan_line AS
+ SELECT id,
+    filing_id,
+    report_date,
+    filing_context_id,
+    source_fact_id,
+    identifier_raw,
+    borrower_text,
+    instrument_raw,
+    section_raw,
+    maturity_state,
+    maturity_raw,
+    maturity_year,
+    maturity_month,
+    maturity_day,
+    principal_state,
+    principal_raw,
+    principal_amount,
+    principal_currency,
+    spread_state,
+    spread_raw,
+    spread_rate,
+    pik_state,
+    pik_raw,
+    pik_rate,
+    evidence_id,
+    rule_version_id,
+    run_id,
+    supersedes_id,
+    supersede_reason,
+    recorded_at
+   FROM obs.filing_loan_line l
+  WHERE (NOT (EXISTS ( SELECT 1
+           FROM obs.filing_loan_line s
+          WHERE (s.supersedes_id = l.id))));
+
 CREATE TABLE obs.position_field_value (
     id bigint NOT NULL,
     position_observation_id bigint NOT NULL,
@@ -7235,6 +7371,15 @@ COMMENT ON COLUMN obs.field_value_currency_exclusion.soi_cell_raw IS 'SOI cell e
 
 ALTER TABLE obs.field_value_currency_exclusion ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
     SEQUENCE NAME obs.field_value_currency_exclusion_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+ALTER TABLE obs.filing_loan_line ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME obs.filing_loan_line_id_seq
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
@@ -8621,6 +8766,191 @@ ALTER TABLE registry.filing_relationship_decision ALTER COLUMN id ADD GENERATED 
     NO MAXVALUE
     CACHE 1
 );
+
+CREATE VIEW registry.loan_maturity_list AS
+ WITH loaded AS MATERIALIZED (
+         SELECT DISTINCT filing_loan_line.filing_id
+           FROM obs.filing_loan_line
+        ), filer AS MATERIALIZED (
+         SELECT d.filing_id,
+            h.registrant_id
+           FROM (loaded d
+             CROSS JOIN LATERAL ( SELECT min(k.registrant_id) AS registrant_id
+                   FROM registry.filing_registrant_link k
+                  WHERE ((k.filing_id = d.filing_id) AND (NOT (EXISTS ( SELECT 1
+                           FROM registry.filing_registrant_link s
+                          WHERE (s.supersedes_id = k.id)))))
+                 HAVING (count(DISTINCT k.registrant_id) = 1)) h)
+        ), filer_name AS MATERIALIZED (
+         SELECT g.registrant_id,
+            v.name_raw
+           FROM (( SELECT DISTINCT filer.registrant_id
+                   FROM filer) g
+             CROSS JOIN LATERAL ( SELECT
+                        CASE
+                            WHEN (count(DISTINCT o.raw_value) = 1) THEN min(o.raw_value)
+                            ELSE NULL::text
+                        END AS name_raw
+                   FROM registry.registrant_attribute_observation o
+                  WHERE ((o.registrant_id = g.registrant_id) AND (o.attribute_code = 'NAME'::text) AND (NOT (EXISTS ( SELECT 1
+                           FROM registry.registrant_attribute_observation s
+                          WHERE (s.supersedes_id = o.id)))) AND (( SELECT a.source_type_code
+                           FROM (evidence.evidence e
+                             JOIN raw.artifact a ON ((a.id = e.artifact_id)))
+                          WHERE (e.id = o.evidence_id)) = 'SEC_SUBMISSIONS_JSON'::text))) v)
+        ), line AS MATERIALIZED (
+         SELECT l_1.id,
+            fr.registrant_id,
+            l_1.report_date,
+            l_1.maturity_raw,
+            l_1.pik_state,
+            l_1.pik_rate,
+            ((l_1.maturity_year * 12) + l_1.maturity_month) AS month_no,
+            obs.printed_text_key(l_1.identifier_raw) AS line_key,
+            obs.printed_text_key(l_1.borrower_text) AS borrower_key,
+            dense_rank() OVER (PARTITION BY fr.registrant_id ORDER BY l_1.report_date DESC) AS recency
+           FROM (obs.current_filing_loan_line l_1
+             JOIN filer fr ON ((fr.filing_id = l_1.filing_id)))
+        ), keyed AS MATERIALIZED (
+         SELECT line.id,
+            line.registrant_id,
+            line.report_date,
+            line.maturity_raw,
+            line.pik_state,
+            line.pik_rate,
+            line.month_no,
+            line.line_key,
+            line.borrower_key,
+            line.recency,
+            count(*) FILTER (WHERE (line.recency = 1)) OVER k AS latest_count,
+            count(*) FILTER (WHERE (line.recency = 2)) OVER k AS prior_count,
+            max(line.month_no) FILTER (WHERE (line.recency = 2)) OVER k AS o_month_no,
+            max(line.maturity_raw) FILTER (WHERE (line.recency = 2)) OVER k AS o_maturity_raw,
+            max(line.pik_state) FILTER (WHERE (line.recency = 2)) OVER k AS o_pik_state,
+            max(line.pik_rate) FILTER (WHERE (line.recency = 2)) OVER k AS o_pik_rate,
+            count(*) FILTER (WHERE (line.recency = 1)) OVER (PARTITION BY line.registrant_id, line.borrower_key) AS borrower_latest_count
+           FROM line
+          WHERE (line.recency <= 2)
+          WINDOW k AS (PARTITION BY line.registrant_id, line.line_key)
+        ), period AS MATERIALIZED (
+         SELECT keyed.registrant_id,
+            max(keyed.report_date) FILTER (WHERE (keyed.recency = 1)) AS latest_date,
+            max(keyed.report_date) FILTER (WHERE (keyed.recency = 2)) AS prior_date
+           FROM keyed
+          GROUP BY keyed.registrant_id
+        ), borrower_month AS MATERIALIZED (
+         SELECT DISTINCT keyed.registrant_id,
+            keyed.recency,
+            keyed.borrower_key,
+            keyed.month_no
+           FROM keyed
+        ), compared AS (
+         SELECT n.id AS line_id,
+            n.registrant_id,
+            'CURRENT'::text AS listing_state,
+            p.prior_date AS compared_report_date,
+                CASE
+                    WHEN (p.prior_date IS NULL) THEN 'NO_PRIOR_FILING'::text
+                    WHEN ((NOT n.paired) AND (n.latest_count = 1)) THEN 'NAME_NOT_IN_PRIOR'::text
+                    WHEN ((NOT n.paired) OR (n.o_month_no IS NULL) OR (n.month_no IS NULL)) THEN 'NOT_COMPARABLE'::text
+                    WHEN (n.month_no = n.o_month_no) THEN 'SAME_MONTH'::text
+                    WHEN (EXISTS ( SELECT 1
+                       FROM borrower_month b
+                      WHERE ((b.registrant_id = n.registrant_id) AND (b.borrower_key = n.borrower_key) AND (((b.recency = 2) AND (b.month_no = n.month_no)) OR ((b.recency = 1) AND (b.month_no = n.o_month_no)))))) THEN 'NOT_COMPARABLE'::text
+                    WHEN (n.month_no > n.o_month_no) THEN 'LATER'::text
+                    ELSE 'EARLIER'::text
+                END AS maturity_change,
+                CASE
+                    WHEN n.paired THEN n.o_maturity_raw
+                    ELSE NULL::text
+                END AS prior_maturity_raw,
+                CASE
+                    WHEN ((n.pik_state <> 'REPORTED'::text) OR (n.pik_rate = (0)::numeric)) THEN NULL::text
+                    WHEN ((NOT n.paired) OR (n.o_pik_state = 'MULTIPLE_VALUES'::text) OR (n.o_month_no IS DISTINCT FROM n.month_no)) THEN 'NOT_COMPARABLE'::text
+                    WHEN ((n.o_pik_state = 'NOT_TAGGED'::text) OR (n.o_pik_rate = (0)::numeric)) THEN 'NEW'::text
+                    WHEN (n.pik_rate > n.o_pik_rate) THEN 'HIGHER'::text
+                    WHEN (n.pik_rate < n.o_pik_rate) THEN 'LOWER'::text
+                    ELSE 'UNCHANGED'::text
+                END AS pik_change
+           FROM (( SELECT keyed.id,
+                    keyed.registrant_id,
+                    keyed.report_date,
+                    keyed.maturity_raw,
+                    keyed.pik_state,
+                    keyed.pik_rate,
+                    keyed.month_no,
+                    keyed.line_key,
+                    keyed.borrower_key,
+                    keyed.recency,
+                    keyed.latest_count,
+                    keyed.prior_count,
+                    keyed.o_month_no,
+                    keyed.o_maturity_raw,
+                    keyed.o_pik_state,
+                    keyed.o_pik_rate,
+                    keyed.borrower_latest_count,
+                    ((keyed.latest_count = 1) AND (keyed.prior_count = 1)) AS paired
+                   FROM keyed
+                  WHERE (keyed.recency = 1)) n
+             JOIN period p ON ((p.registrant_id = n.registrant_id)))
+        UNION ALL
+         SELECT o.id,
+            o.registrant_id,
+            'PRIOR_ONLY'::text,
+            p.latest_date,
+                CASE
+                    WHEN (o.borrower_latest_count > 0) THEN 'LINE_NOT_IN_LATEST'::text
+                    ELSE 'BORROWER_NOT_IN_LATEST'::text
+                END AS "case",
+            NULL::text,
+            NULL::text
+           FROM (keyed o
+             JOIN period p ON ((p.registrant_id = o.registrant_id)))
+          WHERE ((o.recency = 2) AND (o.latest_count = 0))
+        )
+ SELECT l.id AS line_id,
+    c.listing_state,
+    lpad((r.cik)::text, 10, '0'::text) AS registrant_cik,
+    nm.name_raw AS registrant_name,
+    l.report_date,
+    c.compared_report_date,
+    l.borrower_text,
+    l.instrument_raw,
+    l.section_raw,
+    l.identifier_raw,
+    l.maturity_state,
+    l.maturity_raw,
+    l.maturity_year,
+    l.maturity_month,
+    l.maturity_day,
+    c.maturity_change,
+    c.prior_maturity_raw,
+    l.principal_state,
+    l.principal_amount,
+    l.principal_currency,
+    l.spread_state,
+    l.spread_rate,
+    l.pik_state,
+    l.pik_rate,
+    c.pik_change,
+    f.accession_number,
+    l.filing_context_id,
+    l.source_fact_id,
+    doc.document_url
+   FROM (((((compared c
+     JOIN obs.filing_loan_line l ON ((l.id = c.line_id)))
+     JOIN registry.registrant r ON ((r.id = c.registrant_id)))
+     JOIN registry.filing f ON ((f.id = l.filing_id)))
+     LEFT JOIN filer_name nm ON ((nm.registrant_id = c.registrant_id)))
+     LEFT JOIN LATERAL ( SELECT fd.document_url
+           FROM ((evidence.evidence e
+             JOIN registry.filing_document_artifact fda ON ((fda.artifact_id = e.artifact_id)))
+             JOIN registry.filing_document fd ON (((fd.id = fda.filing_document_id) AND (fd.filing_id = l.filing_id))))
+          WHERE (e.id = l.evidence_id)
+          ORDER BY fd.id
+         LIMIT 1) doc ON (true));
+
+COMMENT ON VIEW registry.loan_maturity_list IS 'Latest loaded filing per BDC against the one before it, by printed name. LINE_NOT_IN_LATEST and BORROWER_NOT_IN_LATEST are not repayments: the loan may have been repaid, refinanced, sold, or renamed.';
 
 CREATE VIEW registry.portfolio_filing_registrant AS
  SELECT filing_id,
@@ -10786,6 +11116,9 @@ ALTER TABLE ONLY obs.field_value_corroboration
 ALTER TABLE ONLY obs.field_value_currency_exclusion
     ADD CONSTRAINT field_value_currency_exclusion_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY obs.filing_loan_line
+    ADD CONSTRAINT filing_loan_line_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY obs.maturity_inspection_candidate
     ADD CONSTRAINT maturity_inspection_candidate_pkey PRIMARY KEY (id);
 
@@ -11121,6 +11454,10 @@ CREATE UNIQUE INDEX borrower_name_observation_supersedes_once ON obs.borrower_na
 
 CREATE UNIQUE INDEX field_value_currency_exclusion_once ON obs.field_value_currency_exclusion USING btree (field_value_id, rule_version_id, reason, COALESCE(num_fact_observation_id, (0)::bigint), COALESCE(num_axis, ''::text));
 
+CREATE INDEX filing_loan_line_subject_idx ON obs.filing_loan_line USING btree (filing_id, filing_context_id);
+
+CREATE UNIQUE INDEX filing_loan_line_supersedes_once ON obs.filing_loan_line USING btree (supersedes_id) WHERE (supersedes_id IS NOT NULL);
+
 CREATE INDEX maturity_inspection_subject_idx ON obs.maturity_inspection USING btree (position_observation_id);
 
 CREATE UNIQUE INDEX maturity_inspection_supersedes_once ON obs.maturity_inspection USING btree (supersedes_id) WHERE (supersedes_id IS NOT NULL);
@@ -11297,6 +11634,8 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.field_value_corrob
 
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.field_value_currency_exclusion FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
 
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.filing_loan_line FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
+
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.maturity_inspection FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
 
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.maturity_inspection_candidate FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
@@ -11324,6 +11663,8 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.borrower_name_observa
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.field_value_corroboration FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.field_value_currency_exclusion FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.filing_loan_line FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.maturity_inspection FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
 
@@ -11357,6 +11698,8 @@ CREATE TRIGGER check_field_value_corroboration BEFORE INSERT ON obs.field_value_
 
 CREATE TRIGGER check_field_value_currency_exclusion BEFORE INSERT ON obs.field_value_currency_exclusion FOR EACH ROW EXECUTE FUNCTION obs.check_field_value_currency_exclusion();
 
+CREATE TRIGGER check_filing_loan_line BEFORE INSERT ON obs.filing_loan_line FOR EACH ROW EXECUTE FUNCTION obs.check_filing_loan_line();
+
 CREATE TRIGGER check_group_member BEFORE INSERT ON obs.position_observation_group_member FOR EACH ROW EXECUTE FUNCTION obs.check_group_member();
 
 CREATE TRIGGER check_maturity_inspection BEFORE INSERT ON obs.maturity_inspection FOR EACH ROW EXECUTE FUNCTION obs.check_maturity_inspection();
@@ -11380,6 +11723,8 @@ CREATE TRIGGER check_soi_row_classification BEFORE INSERT ON obs.soi_row_classif
 CREATE TRIGGER check_soi_row_observation BEFORE INSERT ON obs.soi_row_observation FOR EACH ROW EXECUTE FUNCTION obs.check_soi_row_observation();
 
 CREATE TRIGGER check_supersession BEFORE INSERT ON obs.borrower_name_observation FOR EACH ROW EXECUTE FUNCTION ops.check_supersession('position_observation_id,evidence_id,name_source,source_column_label,source_column_position', 'single_chain');
+
+CREATE TRIGGER check_supersession BEFORE INSERT ON obs.filing_loan_line FOR EACH ROW EXECUTE FUNCTION ops.check_supersession('filing_id, filing_context_id', 'single_chain');
 
 CREATE TRIGGER check_supersession BEFORE INSERT ON obs.maturity_inspection FOR EACH ROW EXECUTE FUNCTION ops.check_supersession('position_observation_id', 'single_chain');
 
@@ -11883,6 +12228,21 @@ ALTER TABLE ONLY obs.field_value_currency_exclusion
 
 ALTER TABLE ONLY obs.field_value_currency_exclusion
     ADD CONSTRAINT field_value_currency_exclusion_run_id_fkey FOREIGN KEY (run_id) REFERENCES ops.run(id);
+
+ALTER TABLE ONLY obs.filing_loan_line
+    ADD CONSTRAINT filing_loan_line_evidence_id_fkey FOREIGN KEY (evidence_id) REFERENCES evidence.evidence(id);
+
+ALTER TABLE ONLY obs.filing_loan_line
+    ADD CONSTRAINT filing_loan_line_filing_id_fkey FOREIGN KEY (filing_id) REFERENCES registry.filing(id);
+
+ALTER TABLE ONLY obs.filing_loan_line
+    ADD CONSTRAINT filing_loan_line_rule_version_id_fkey FOREIGN KEY (rule_version_id) REFERENCES ops.rule_version(id);
+
+ALTER TABLE ONLY obs.filing_loan_line
+    ADD CONSTRAINT filing_loan_line_run_id_fkey FOREIGN KEY (run_id) REFERENCES ops.run(id);
+
+ALTER TABLE ONLY obs.filing_loan_line
+    ADD CONSTRAINT filing_loan_line_supersedes_id_fkey FOREIGN KEY (supersedes_id) REFERENCES obs.filing_loan_line(id);
 
 ALTER TABLE ONLY obs.maturity_inspection_candidate
     ADD CONSTRAINT maturity_inspection_candidate_evidence_id_fkey FOREIGN KEY (evidence_id) REFERENCES evidence.evidence(id);
@@ -12931,6 +13291,11 @@ GRANT USAGE ON SEQUENCE obs.borrower_name_observation_id_seq TO bdc_pipeline_wri
 GRANT SELECT ON TABLE obs.current_borrower_name_observation TO bdc_pipeline_writer;
 GRANT SELECT ON TABLE obs.current_borrower_name_observation TO bdc_reader;
 
+GRANT SELECT,INSERT ON TABLE obs.filing_loan_line TO bdc_pipeline_writer;
+
+GRANT SELECT ON TABLE obs.current_filing_loan_line TO bdc_pipeline_writer;
+GRANT SELECT ON TABLE obs.current_filing_loan_line TO bdc_reader;
+
 GRANT SELECT,INSERT ON TABLE obs.position_field_value TO bdc_pipeline_writer;
 
 GRANT SELECT ON TABLE obs.current_position_field_value TO bdc_pipeline_writer;
@@ -12969,6 +13334,8 @@ GRANT USAGE ON SEQUENCE obs.field_value_corroboration_id_seq TO bdc_pipeline_wri
 GRANT SELECT,INSERT ON TABLE obs.field_value_currency_exclusion TO bdc_pipeline_writer;
 
 GRANT USAGE ON SEQUENCE obs.field_value_currency_exclusion_id_seq TO bdc_pipeline_writer;
+
+GRANT USAGE ON SEQUENCE obs.filing_loan_line_id_seq TO bdc_pipeline_writer;
 
 GRANT SELECT,INSERT ON TABLE obs.maturity_inspection TO bdc_pipeline_writer;
 
@@ -13161,6 +13528,9 @@ GRANT USAGE ON SEQUENCE registry.filing_id_seq TO bdc_pipeline_writer;
 GRANT USAGE ON SEQUENCE registry.filing_registrant_link_id_seq TO bdc_pipeline_writer;
 
 GRANT USAGE ON SEQUENCE registry.filing_relationship_decision_id_seq TO bdc_pipeline_writer;
+
+GRANT SELECT ON TABLE registry.loan_maturity_list TO bdc_pipeline_writer;
+GRANT SELECT ON TABLE registry.loan_maturity_list TO bdc_reader;
 
 GRANT SELECT ON TABLE registry.portfolio_filing_registrant TO bdc_pipeline_writer;
 GRANT SELECT ON TABLE registry.portfolio_filing_registrant TO bdc_reader;

@@ -94,6 +94,7 @@ npm run num:load       # offline NUM projection from already-loaded ZIP artifact
 npm run num:bind-currency  # bind SOI monetary currency from loaded NUM facts (fail-closed; ADR 0022; --resume RUN_ID; --abandon RUN_ID --actor NAME --reason TEXT)
 npm run num:recover-quoted -- --source-table-load-id ID  # ADR 0021 one-time August 2026 backfill; Hosted needs separate approval
 npm run maturity:inspect -- --accession ACCESSION  # filing maturity inspection; HTML fetch needs SEC_USER_AGENT
+npm run loans:refresh -- --db NAME --cik CIK # loan lines from the two latest 10-Q/10-K filings (ADR 0024); needs SEC_USER_AGENT; writes .data/loan-maturities/
 npm run p4:golden      # Golden slice borrower-name observations; no fetch
 npm run p5:golden      # Golden slice filing-document fetch + string checks; needs SEC_USER_AGENT
 npm run p6:golden      # Golden slice legal-entity resolution; no fetch

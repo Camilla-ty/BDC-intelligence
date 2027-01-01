@@ -2,7 +2,7 @@ import Link from "next/link";
 import { PrimaryNav } from "@/components/PrimaryNav";
 import { SectionHeading } from "@/components/SectionHeading";
 import { StateLegend } from "@/components/StateLegend";
-import { LOGIN_PATH } from "@/lib/auth-input";
+import { LANDING_PATH, LOGIN_PATH } from "@/lib/auth-input";
 
 export type AppShellNav = {
   signedIn: boolean;
@@ -16,7 +16,7 @@ export function AppShell({
 }: {
   children: React.ReactNode;
 } & AppShellNav) {
-  const homeHref = signedIn ? "/borrowers" : LOGIN_PATH;
+  const homeHref = signedIn ? LANDING_PATH : LOGIN_PATH;
   return (
     <div className="flex min-h-full flex-col md:flex-row">
       <aside className="border-b border-line bg-navy text-white md:w-56 md:border-b-0 md:border-r">

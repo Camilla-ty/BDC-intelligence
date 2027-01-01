@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => {
   return {
     RedirectSignal,
     requireAuthenticatedUser: vi.fn(),
+    requireAdmin: vi.fn(),
     loadBorrowerObservations: vi.fn(),
     loadBorrowerObservationsForEntity: vi.fn(),
     loadBorrowerComparisonAvailability: vi.fn(),
@@ -26,7 +27,7 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/server/auth/access", () => ({
   requireAuthenticatedUser: mocks.requireAuthenticatedUser,
-  requireAdmin: vi.fn(),
+  requireAdmin: mocks.requireAdmin,
   getCurrentAccess: vi.fn(),
 }));
 vi.mock("@/server/load-borrowers", () => ({
@@ -69,6 +70,7 @@ import PortfoliosPage from "@/app/portfolios/page";
 import MaturityPage from "@/app/maturity/page";
 import MarketPage from "@/app/market/page";
 import AccountPage from "@/app/account/page";
+import IndexPage from "@/app/page";
 import { getCurrentUser } from "@/server/auth/current-user";
 
 vi.mock("@/server/auth/current-user", () => ({
@@ -80,8 +82,23 @@ afterEach(() => {
 });
 
 describe("research route authentication", () => {
-  it("sends unauthenticated visitors to /login before loading research data", async () => {
+  it("sends an unauthenticated visitor from / to login before the loan list", async () => {
     mocks.requireAuthenticatedUser.mockRejectedValue(new mocks.RedirectSignal("/login"));
+    await expect(IndexPage()).rejects.toMatchObject({ path: "/login" });
+  });
+
+  it("sends an authenticated user from / to the loan list", async () => {
+    mocks.requireAuthenticatedUser.mockResolvedValue({
+      user: { id: "00000000-0000-4000-8000-000000000001", email: "user@example.test" },
+      effectiveRole: "MEMBER",
+      isAdmin: false,
+      isPro: false,
+    });
+    await expect(IndexPage()).rejects.toMatchObject({ path: "/loans" });
+  });
+
+  it("denies a regular user on legacy research URLs before loading data", async () => {
+    mocks.requireAdmin.mockRejectedValue(new mocks.RedirectSignal("notFound"));
 
     await expect(BorrowersPage({ searchParams: Promise.resolve({}) })).rejects.toBeInstanceOf(mocks.RedirectSignal);
     await expect(BorrowerPage({ params: Promise.resolve({ id: "test-id" }) })).rejects.toBeInstanceOf(mocks.RedirectSignal);
@@ -90,7 +107,7 @@ describe("research route authentication", () => {
     await expect(MaturityPage({ searchParams: Promise.resolve({}) })).rejects.toBeInstanceOf(mocks.RedirectSignal);
     await expect(MarketPage({ searchParams: Promise.resolve({}) })).rejects.toBeInstanceOf(mocks.RedirectSignal);
 
-    expect(mocks.requireAuthenticatedUser).toHaveBeenCalledTimes(6);
+    expect(mocks.requireAdmin).toHaveBeenCalledTimes(6);
     expect(mocks.loadBorrowerObservations).not.toHaveBeenCalled();
     expect(mocks.loadBorrowerObservationsForEntity).not.toHaveBeenCalled();
     expect(mocks.loadBorrowerComparisonAvailability).not.toHaveBeenCalled();
@@ -98,30 +115,28 @@ describe("research route authentication", () => {
     expect(mocks.loadMarketDirectory).not.toHaveBeenCalled();
   });
 
-  it("allows MEMBER, PRO, and ADMIN to reach research pages after authentication", async () => {
-    for (const role of ["MEMBER", "PRO", "ADMIN"] as const) {
-      mocks.requireAuthenticatedUser.mockResolvedValue({
-        user: { id: "00000000-0000-4000-8000-000000000001", email: "user@example.test" },
-        effectiveRole: role,
-        isAdmin: role === "ADMIN",
-        isPro: role === "PRO" || role === "ADMIN",
-      });
-      mocks.loadBorrowerObservations.mockResolvedValue({ rows: [], error: null });
-      mocks.loadBorrowerComparisonAvailability.mockResolvedValue({ rows: [], error: null });
-      mocks.loadPortfolioDirectory.mockResolvedValue({ rows: [], error: null });
-      mocks.loadEmptyPeriods.mockResolvedValue({ labels: [], error: null });
-      mocks.loadMarketDirectory.mockResolvedValue({
-        registrants: [],
-        releases: [],
-        dates: [],
-        error: null,
-      });
+  it("allows an admin to open the legacy research pages", async () => {
+    mocks.requireAdmin.mockResolvedValue({
+      user: { id: "00000000-0000-4000-8000-000000000001", email: "admin@example.test" },
+      effectiveRole: "ADMIN",
+      isAdmin: true,
+      isPro: true,
+    });
+    mocks.loadBorrowerObservations.mockResolvedValue({ rows: [], error: null });
+    mocks.loadBorrowerComparisonAvailability.mockResolvedValue({ rows: [], error: null });
+    mocks.loadPortfolioDirectory.mockResolvedValue({ rows: [], error: null });
+    mocks.loadEmptyPeriods.mockResolvedValue({ labels: [], error: null });
+    mocks.loadMarketDirectory.mockResolvedValue({
+      registrants: [],
+      releases: [],
+      dates: [],
+      error: null,
+    });
 
-      await expect(BorrowersPage({ searchParams: Promise.resolve({}) })).resolves.toBeTruthy();
-      await expect(PortfoliosPage({ searchParams: Promise.resolve({}) })).resolves.toBeTruthy();
-      await expect(MaturityPage({ searchParams: Promise.resolve({}) })).resolves.toBeTruthy();
-      await expect(MarketPage({ searchParams: Promise.resolve({}) })).resolves.toBeTruthy();
-    }
+    await expect(BorrowersPage({ searchParams: Promise.resolve({}) })).resolves.toBeTruthy();
+    await expect(PortfoliosPage({ searchParams: Promise.resolve({}) })).resolves.toBeTruthy();
+    await expect(MaturityPage({ searchParams: Promise.resolve({}) })).resolves.toBeTruthy();
+    await expect(MarketPage({ searchParams: Promise.resolve({}) })).resolves.toBeTruthy();
   });
 
   it("keeps /account available to any authenticated user and redirects when signed out", async () => {

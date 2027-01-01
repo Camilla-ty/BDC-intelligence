@@ -3,7 +3,7 @@ import { PortfolioHoldings } from "@/components/PortfolioHoldings";
 import { PAGE_SIZE, pageWindow } from "@/lib/portfolios";
 import { portfolioChange, portfolioHolding, portfolioSummary, registrantName } from "@/lib/portfolio-holdings";
 import { UNOBSERVED_DATE } from "@/lib/states";
-import { requireAuthenticatedUser } from "@/server/auth/access";
+import { requireAdmin } from "@/server/auth/access";
 import { loadPortfolioDetail, loadPortfolioHoldingPage, loadPortfolioHoldings } from "@/server/load-portfolios";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +15,7 @@ export default async function PortfolioHoldingsPage({
   params: Promise<{ cik: string }>;
   searchParams: Promise<{ date?: string; page?: string }>;
 }) {
-  await requireAuthenticatedUser();
+  await requireAdmin();
   const { cik } = await params;
   const query = await searchParams;
   const reportedDate = typeof query.date === "string" ? query.date : "";

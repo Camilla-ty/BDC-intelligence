@@ -3,7 +3,7 @@ import { BorrowerSources } from "@/components/BorrowerSources";
 import { MissingRecord } from "@/components/MissingRecord";
 import { borrowerDetail, sourceRows } from "@/lib/borrowers";
 import { UNOBSERVED_BORROWER } from "@/lib/states";
-import { requireAuthenticatedUser } from "@/server/auth/access";
+import { requireAdmin } from "@/server/auth/access";
 import { loadCanonicalLegalEntityId } from "@/server/consolidations";
 import { loadBorrowerObservationsForEntity } from "@/server/load-borrowers";
 
@@ -14,7 +14,7 @@ export default async function SourcesPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requireAuthenticatedUser();
+  await requireAdmin();
   const { id } = await params;
   const { canonicalId, error: canonicalError } = await loadCanonicalLegalEntityId(id);
   if (canonicalError) return <p className="text-sm">{canonicalError}</p>;

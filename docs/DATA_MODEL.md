@@ -538,3 +538,14 @@ later observations, unresolved rows, resolved positions observed in both
 periods, confirmed changes, new observations, no-longer-observed positions,
 and ambiguous positions. Counts are stored rows or stored positions, not a
 score.
+
+## 19. Filing loan lines
+
+`obs.filing_loan_line` is append-only, one row per loan-like iXBRL investment context at a
+periodic filing's period end (ADR 0024). The maturity is the date printed on the row carrying that
+context. `NOT_TAGGED`, `UNAVAILABLE`, and `UNRESOLVED` are not zero. `borrower_text` is printed
+text, not a resolved legal entity.
+
+`registry.loan_maturity_list` is the latest loaded filing per BDC compared with the one before it by
+printed name. It is not instrument continuity. `LINE_NOT_IN_LATEST` and `BORROWER_NOT_IN_LATEST`
+are not repayments.
