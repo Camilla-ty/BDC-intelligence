@@ -1,6 +1,6 @@
 import {
   amountText, filingSummary, loanSourceUrl, loanText, LOANS_PAGE_SIZE, LOANS_READ_ERROR, maturityNote, maturityText, percentText, pikNote,
-  pikSummary, spreadSummary, type Lender, type LoanCoverage, type LoanFilters, type LoanGroup, type LoanRow,
+  pikSummary, spreadSummary, spreadText, type Lender, type LoanCoverage, type LoanFilters, type LoanGroup, type LoanRow,
 } from "@/lib/loan-maturities";
 import { requireAuthenticatedUser } from "@/server/auth/access";
 import { executeSql } from "@/server/sql-text";
@@ -102,7 +102,7 @@ function rowFrom(row: Json, tickers: Json): LoanRow | null {
     maturity: maturityText(whole(row.maturity_year), whole(row.maturity_month), whole(row.maturity_day)),
     maturityNote: maturityNote(text(row.maturity_change) ?? "", text(row.prior_maturity_raw)),
     principal: amountText(text(row.principal_state) ?? "", text(row.principal_amount), text(row.principal_currency)),
-    spread: percentText(text(row.spread_state) ?? "", text(row.spread_percent), "Unknown"),
+    spread: spreadText(text(row.spread_state) ?? "", text(row.spread_percent), text(row.pik_state) ?? ""),
     pik: percentText(text(row.pik_state) ?? "", text(row.pik_percent), "Not reported"),
     pikNote: pikNote(text(row.pik_change)),
     reportDate: text(row.report_date) ?? "Unknown",
