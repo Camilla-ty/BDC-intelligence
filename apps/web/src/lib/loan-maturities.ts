@@ -6,7 +6,9 @@ export const LOANS_READ_ERROR = "The loan list could not be read.";
 export const LOANS_INVALID_FILTER = "A filter value is not valid. No loan was queried.";
 export const LOANS_EMPTY = "No loan line matches these filters. A missing loan is not zero exposure.";
 export const LOANS_NOTE =
-  "Dates and amounts are as printed in each BDC's latest loaded filing. Borrower names are printed names, not verified legal entities.";
+  "Dates and amounts are as printed in each BDC's latest loaded filing. Loans are grouped by printed borrower name, which is not a verified legal entity.";
+export const LOANS_TOTAL_NOTE =
+  "Total principal is calculated here from the loans matching your filters. It is Unknown when any of those loans has no single reported amount.";
 export const LOANS_GONE_NOTE =
   "These lines were in the earlier filing but not the latest one. The loan may have been repaid, refinanced, sold, or renamed. Check before acting.";
 export const LOANS_CHANGED_NOTE =
@@ -41,6 +43,19 @@ export type LoanRow = {
   pikNote: string | null;
   reportDate: string;
   sourceUrl: string | null;
+};
+
+export type LoanGroup = {
+  id: string;
+  borrower: string;
+  maturity: string;
+  lastMaturity: string | null;
+  lender: string;
+  totals: string[];
+  totalNote: string | null;
+  pik: boolean;
+  changed: boolean;
+  loans: LoanRow[];
 };
 
 export type LoanCoverage = { cik: string; name: string; reportDate: string; comparedDate: string; lines: string; withMaturity: string };
@@ -120,4 +135,16 @@ export function loanText(instrument: string | null, section: string | null): str
   if (instrument != null && instrument.trim() !== "") return instrument;
   const heading = section?.split(" - ")[0]?.trim();
   return heading ? heading : "Unknown";
+}
+
+/** Page numbers to offer. null marks a gap. */
+export function pageNumbers(page: number, pages: number): (number | null)[] {
+  if (pages <= 7) return Array.from({ length: Math.max(pages, 0) }, (_, index) => index + 1);
+  const wanted = [1, page - 1, page, page + 1, pages].filter((n) => n >= 1 && n <= pages);
+  const kept = [...new Set(wanted)].sort((a, b) => a - b);
+  return kept.flatMap((n, index) => (index > 0 && n - kept[index - 1] > 1 ? [null, n] : [n]));
+}
+
+export function countText(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
 }
