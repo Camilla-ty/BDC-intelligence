@@ -1,5 +1,5 @@
 import {
-  amountText, filingSummary, loanSourceUrl, loanText, LOANS_PAGE_SIZE, LOANS_READ_ERROR, maturityNote, maturityText, percentText, pikNote,
+  amountText, filingSummary, loanSourceUrl, loanText, LOANS_PAGE_SIZE, LOANS_READ_ERROR, maturityNote, maturityText, percentText, pikNote, valueText,
   pikSummary, spreadSummary, spreadText, type Lender, type LoanCoverage, type LoanFilters, type LoanGroup, type LoanRow,
 } from "@/lib/loan-maturities";
 import { requireAuthenticatedUser } from "@/server/auth/access";
@@ -30,6 +30,7 @@ export function loanListSql(filters: LoanFilters, page: number): string {
   const where = [VIEW_SQL[filters.view], YEAR_SQL[filters.years]];
   if (/^[0-9]{10}$/.test(filters.cik)) where.push(`l.registrant_cik = '${filters.cik}'`);
   if (filters.search !== "") where.push(`l.borrower_text ILIKE ${sqlLikeContains(filters.search)}`);
+  if (filters.nonAccrual) where.push("l.accrual_state = 'NON_ACCRUAL'");
   if (filters.pik) where.push("l.pik_state = 'REPORTED' AND l.pik_rate > 0");
   const offset = (Number.isSafeInteger(page) && page >= 1 ? page - 1 : 0) * LOANS_PAGE_SIZE;
   return `SET ROLE bdc_reader;
@@ -42,6 +43,10 @@ hits AS MATERIALIZED (
   FROM base l WHERE ${where.join(" AND ")}),
 grp AS MATERIALIZED (
   SELECT k, min(due) AS due, min(borrower_text) AS name, count(*) FILTER (WHERE NOT has_amount) AS missing,
+         CASE WHEN bool_or(value_state = 'UNKNOWN') THEN 'UNKNOWN'
+              WHEN bool_or(value_state = 'CURRENCY_DIFFERS') OR count(DISTINCT principal_currency) > 1 THEN 'CURRENCY_DIFFERS'
+              WHEN sum(principal_amount) = 0 THEN 'NO_BALANCE' ELSE 'COMPUTED' END AS value_state,
+         round(100 * sum(fair_value_amount) / NULLIF(sum(principal_amount), 0))::text AS value_percent,
          bool_or(COALESCE(maturity_change IN ('LATER', 'EARLIER'), false)) AS changed
   FROM hits GROUP BY k),
 shown AS MATERIALIZED (
@@ -54,6 +59,9 @@ loan AS (
            'maturity_year', maturity_year, 'maturity_month', maturity_month, 'maturity_day', maturity_day,
            'maturity_change', maturity_change, 'prior_maturity_raw', prior_maturity_raw,
            'principal_state', principal_state, 'principal_amount', principal_amount::text, 'principal_currency', principal_currency,
+           'value_state', value_state, 'value_percent', round(100 * fair_value_amount / NULLIF(principal_amount, 0))::text,
+           'fair_value_state', fair_value_state, 'fair_value_amount', fair_value_amount::text, 'fair_value_currency', fair_value_currency,
+           'accrual_state', accrual_state, 'interest_rate_state', interest_rate_state, 'interest_rate_percent', trim_scale(interest_rate * 100)::text,
            'spread_state', spread_state, 'spread_percent', trim_scale(spread_rate * 100)::text,
            'pik_state', pik_state, 'pik_percent', trim_scale(pik_rate * 100)::text, 'pik_change', pik_change,
            'report_date', report_date::text, 'source_fact_id', source_fact_id, 'document_url', document_url
@@ -73,10 +81,12 @@ SELECT jsonb_build_object(
     GROUP BY cik HAVING count(DISTINCT raw_value) = 1) a), '{}'::jsonb),
   'coverage', COALESCE((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.name, c.cik) FROM (
     SELECT registrant_cik AS cik, min(registrant_name) AS name, max(report_date)::text AS report_date,
-           max(compared_report_date)::text AS compared_date, count(*) AS lines, count(maturity_year) AS with_maturity
+           max(compared_report_date)::text AS compared_date, count(*) AS lines, count(maturity_year) AS with_maturity,
+           CASE WHEN bool_and(COALESCE(accrual_state IN ('NON_ACCRUAL', 'NOT_MARKED'), false))
+                THEN count(*) FILTER (WHERE accrual_state = 'NON_ACCRUAL') END AS non_accrual
     FROM base WHERE listing_state = 'CURRENT' GROUP BY registrant_cik) c), '[]'::jsonb),
   'groups', COALESCE((SELECT jsonb_agg(jsonb_build_object(
-      'borrower', s.name, 'missing', s.missing, 'changed', s.changed,
+      'borrower', s.name, 'missing', s.missing, 'value_state', s.value_state, 'value_percent', s.value_percent, 'changed', s.changed,
       'totals', COALESCE(t.totals, '[]'::jsonb), 'loans', l.loans) ORDER BY s.ord)
     FROM shown s JOIN loan l ON l.k = s.k LEFT JOIN total t ON t.k = s.k), '[]'::jsonb)
 );
@@ -94,6 +104,7 @@ function rowFrom(row: Json, tickers: Json): LoanRow | null {
   if (id == null || borrower == null) return null;
   const cik = text(row.registrant_cik);
   const name = text(row.registrant_name) ?? cik ?? "Unknown";
+  const allIn = text(row.spread_state) === "NOT_TAGGED" && text(row.interest_rate_state) === "REPORTED" && text(row.interest_rate_percent) != null;
   return {
     id,
     borrower,
@@ -102,7 +113,11 @@ function rowFrom(row: Json, tickers: Json): LoanRow | null {
     maturity: maturityText(whole(row.maturity_year), whole(row.maturity_month), whole(row.maturity_day)),
     maturityNote: maturityNote(text(row.maturity_change) ?? "", text(row.prior_maturity_raw)),
     principal: amountText(text(row.principal_state) ?? "", text(row.principal_amount), text(row.principal_currency)),
-    spread: spreadText(text(row.spread_state) ?? "", text(row.spread_percent), text(row.pik_state) ?? ""),
+    value: valueText(text(row.value_state), text(row.value_percent)),
+    fairValue: amountText(text(row.fair_value_state) ?? "", text(row.fair_value_amount), text(row.fair_value_currency)),
+    allIn,
+    nonAccrual: text(row.accrual_state) === "NON_ACCRUAL",
+    spread: allIn ? `${text(row.interest_rate_percent)}%` : spreadText(text(row.spread_state) ?? "", text(row.spread_percent), text(row.pik_state) ?? ""),
     pik: percentText(text(row.pik_state) ?? "", text(row.pik_percent), "Not reported"),
     pikNote: pikNote(text(row.pik_change)),
     reportDate: text(row.report_date) ?? "Unknown",
@@ -131,9 +146,11 @@ function groupFrom(group: Json, tickers: Json): LoanGroup | null {
     lenders: [...lenders.values()].sort((a, b) => (a.label < b.label ? -1 : 1)),
     totals: missing > 0 ? ["Unknown"] : (group.totals as Json[]).map((item) => amountText("REPORTED", text(item.amount), text(item.currency))),
     totalNote: missing > 0 ? `No single amount on ${missing} of ${loans.length} loans` : null,
-    spread: spreadSummary(loans.map((loan) => loan.spread)),
+    spread: spreadSummary(loans),
     pik: pikSummary(loans.map((loan) => loan.pik)),
     filing: filingSummary(loans),
+    value: valueText(text(group.value_state), text(group.value_percent)),
+    nonAccrual: loans.filter((loan) => loan.nonAccrual).length,
     changed: group.changed === true,
     loans,
   };
@@ -162,6 +179,7 @@ export async function loadLoanMaturities(filters: LoanFilters, page: number): Pr
       comparedDate: text(item.compared_date) ?? "Unknown",
       lines: String(item.lines),
       withMaturity: String(item.with_maturity),
+      nonAccrual: whole(item.non_accrual)?.toString() ?? null,
     }));
     return { groups: groups as LoanGroup[], coverage, total, borrowers, error: null };
   } catch {

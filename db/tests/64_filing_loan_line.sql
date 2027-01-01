@@ -1,4 +1,4 @@
--- Group 64: loan lines read from filing tables (migrations 0071 to 0073, ADR 0024).
+-- Group 64: loan lines read from filing tables (migrations 0071 to 0074, ADR 0024).
 -- Obviously fake borrowers, contexts, accessions, and 2099+ dates. No production filing.
 
 DO $$
@@ -105,6 +105,33 @@ SELECT pg_temp.check('unlisted lines separate a listed borrower from an unlisted
 SELECT pg_temp.check('a BDC linked by two sources lists each loan line once', (
   SELECT count(*) = count(DISTINCT line_id) AND count(*) = 10
   FROM registry.loan_maturity_list WHERE registrant_cik = '9999999901'));
+
+-- A newer reading of the same two lines adds fair value and the non-accrual footnote.
+CREATE FUNCTION pg_temp.signals(p_context text, p_principal numeric, p_currency text, p_fair_value numeric, p_accrual text,
+  p_note text DEFAULT NULL) RETURNS bigint LANGUAGE sql AS $$
+  INSERT INTO obs.filing_loan_line (filing_id, report_date, filing_context_id, identifier_raw, borrower_text,
+    maturity_state, maturity_raw, maturity_year, maturity_month, principal_state, principal_raw, principal_amount, principal_currency,
+    spread_state, pik_state, interest_rate_state, fair_value_state, fair_value_raw, fair_value_amount, fair_value_currency,
+    accrual_state, accrual_note_raw, accrual_footnote_id, evidence_id, rule_version_id, run_id, supersedes_id, supersede_reason)
+  SELECT filing_id, report_date, filing_context_id, identifier_raw, borrower_text,
+    maturity_state, maturity_raw, maturity_year, maturity_month, 'REPORTED', p_principal::text, p_principal, p_currency,
+    'NOT_TAGGED', 'NOT_TAGGED', 'NOT_TAGGED', 'REPORTED', p_fair_value::text, p_fair_value, 'USD',
+    p_accrual, p_note, CASE WHEN p_note IS NOT NULL THEN 'fn-test' END, evidence_id, rule_version_id, run_id, id, 'TEST newer reading'
+  FROM obs.current_filing_loan_line WHERE filing_id = pg_temp.fx('ll_filing_latest') AND filing_context_id = p_context
+  RETURNING id
+$$;
+SELECT pg_temp.check('a line read before fair value existed has no value and no accrual claim', (
+  SELECT value_state = 'UNKNOWN' AND accrual_state IS NULL FROM registry.loan_maturity_list WHERE filing_context_id = 'n-e'));
+SELECT pg_temp.signals('n-b', 100, 'USD', 78, 'NON_ACCRUAL', 'TEST NOTE');
+SELECT pg_temp.signals('n-g', 100, 'EUR', 110, 'NOT_MARKED');
+SELECT pg_temp.signals('n-f1', 0, 'USD', 0, 'UNAVAILABLE');
+SELECT pg_temp.check('a value is comparable only in one currency and with a balance', (
+  SELECT array_agg(value_state || '/' || accrual_state ORDER BY filing_context_id)
+    = ARRAY['COMPUTED/NON_ACCRUAL', 'NO_BALANCE/UNAVAILABLE', 'CURRENCY_DIFFERS/NOT_MARKED']
+  FROM registry.loan_maturity_list WHERE filing_context_id IN ('n-b', 'n-f1', 'n-g')));
+SELECT pg_temp.check('a newer reading keeps the maturity comparison', pg_temp.change_of('n-b') = 'LATER');
+SELECT pg_temp.expect_error('non-accrual without its footnote is rejected', '23514', ARRAY[
+  $$SELECT pg_temp.signals('n-e', 100, 'USD', 78, 'NON_ACCRUAL')$$]);
 
 SELECT pg_temp.expect_error('evidence for another row cannot back a loan line', 'BDCI1', ARRAY[
   $$SELECT pg_temp.loan_line('latest', 'n-x', 'TEST BORROWER X | TEST LOAN', 4, 2101, NULL, 'n-other')$$]);

@@ -70,7 +70,8 @@ export function LoanMaturities({ list, filters, window }: { list: LoanList; filt
           <p className="mt-2 font-semibold">Coverage</p>
           {list.coverage.map((bdc) => (
             <p key={bdc.cik}>
-              {bdc.ticker ? `${bdc.ticker} (${bdc.name})` : bdc.name}: filing for {bdc.reportDate}, compared with {bdc.comparedDate}. Maturity read on {bdc.withMaturity} of {bdc.lines} loan lines.
+              {bdc.ticker ? `${bdc.ticker} (${bdc.name})` : bdc.name}: filing for {bdc.reportDate}, compared with {bdc.comparedDate}. Maturity read on {bdc.withMaturity} of {bdc.lines} loan lines.{" "}
+              {bdc.nonAccrual == null ? "Non-accrual status could not be read." : `${bdc.nonAccrual} marked non-accrual.`}
             </p>
           ))}
           <p>Other BDCs are not loaded here. That is missing coverage, not zero exposure.</p>

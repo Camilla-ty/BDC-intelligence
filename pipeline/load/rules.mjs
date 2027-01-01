@@ -60,11 +60,14 @@ export const RULES = [
     files: ["pipeline/extract/exact-research-field.mjs", "pipeline/load/exact-research-field.mjs"],
     spec: "docs/DATA_MODEL.md",
     description: "Writes INDUSTRY and INSTRUMENT_TYPE from one parser v2 detail row when the iXBRL domain and context period match exactly. Does not trim, does not store dates, and does not parse single-row schedules." },
-  { code: "obs.filing_loan_line", kind: "EXTRACTION", version: "1",
+  // v2: adds interest rate, fair value, non-accrual footnote, and the printed currency check.
+  // v3: a foreign currency tag on a row that prints no currency leaves the currency unknown.
+  { code: "obs.filing_loan_line", kind: "EXTRACTION", version: "3",
     files: ["pipeline/extract/filing-loan-lines.mjs", "pipeline/load/filing-loan-lines.mjs",
-      "pipeline/normalize/date-heading.mjs", "pipeline/normalize/filing-text.mjs"],
+      "pipeline/normalize/date-heading.mjs", "pipeline/normalize/filing-text.mjs",
+      "pipeline/normalize/instrument-type-footnote-ref.mjs"],
     spec: "docs/adr/0024-filing-loan-lines.md",
-    description: "Reads loan-like investment contexts at the filing period end. Maturity is the date printed in the Maturity column of the row carrying that iXBRL context. No name match, no invented day, no resolved borrower." },
+    description: "Reads loan-like investment contexts at the filing period end. Maturity is the date printed in the Maturity column of the row carrying that iXBRL context. Non-accrual is the filer's own footnote for that period end, linked to a fact of that context. No name match, no invented day, no resolved borrower." },
   { code: "norm.date_heading", kind: "NORMALIZATION", version: "1",
     files: ["pipeline/normalize/date-heading.mjs"],
     spec: "docs/DATA_MODEL.md",

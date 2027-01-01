@@ -34,6 +34,16 @@ them. The filing's schedule of investments is inline XBRL: each printed row carr
 - A spread that is not tagged reads "Not reported", or "See filing" when the loan has PIK. In the June
   and September 2026 filings, 143 of 162 untagged spreads are not printed either. The other 19 are OBDC
   loans whose whole floating spread is paid in kind and tagged as PIK.
+- Non-accrual is the filer's own footnote "on non-accrual status as of" the filing's period end, linked
+  by `ix:relationship` to a fact of that loan (`docs/SOURCE_SCHEMAS.md` 8.1). A filing without that
+  footnote gives `UNAVAILABLE`, which is not the same as accruing.
+- Value is reported fair value divided by reported principal, computed in SQL and rounded to a whole
+  percent. It is not computed across two currencies, without a balance, or with a missing input.
+- When no spread is tagged but a full interest rate is, the page shows that rate as "All-in rate". It is
+  not called fixed, because no tag says so.
+- When the printed row shows another currency than the tag, the printed currency is used and the tag is
+  kept in `principal_currency_tagged`. Nine OBDC loans in the September 2026 filing need this. Six more
+  are tagged EUR or GBP on rows that print no currency. The filing states no default, so those stay unknown.
 - A line missing from the latest filing is shown as no longer listed, never as repaid.
 
 ## Consequences

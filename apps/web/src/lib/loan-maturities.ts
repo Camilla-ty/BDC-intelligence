@@ -8,7 +8,7 @@ export const LOANS_EMPTY = "No loan line matches these filters. A missing loan i
 export const LOANS_NOTE =
   "Dates and amounts are as printed in each BDC's latest loaded filing. Loans are grouped by printed borrower name, which is not a verified legal entity.";
 export const LOANS_TOTAL_NOTE =
-  "Borrower rows summarize the loans matching your filters. Total principal is calculated here, and is Unknown when any of those loans has no single reported amount. Spread and PIK show the lowest and highest reported rate. Spread is Not reported when the filing tags none, as on fixed-rate and some non-accrual loans. See filing means the loan has PIK but no separate spread is tagged.";
+  "Borrower rows summarize the loans matching your filters. Total principal is calculated here, and is Unknown when any of those loans has no single reported amount. Spread and PIK show the lowest and highest reported rate. Value is fair value as a percentage of principal, both as reported by the BDC and often rounded. It is not calculated when the two are in different currencies. Where the filing gives a full interest rate but no spread, that rate is shown and marked All-in rate. See filing means the loan has PIK but no separate spread is tagged. Non-accrual means the BDC marks the loan that way in its latest filing.";
 export const LOANS_GONE_NOTE =
   "These lines were in the earlier filing but not the latest one. The loan may have been repaid, refinanced, sold, or renamed. Check before acting.";
 export const LOANS_CHANGED_NOTE =
@@ -28,7 +28,7 @@ export const LOAN_YEARS = [
 
 export type LoanView = (typeof LOAN_VIEWS)[number]["value"];
 export type LoanYears = (typeof LOAN_YEARS)[number]["value"];
-export type LoanFilters = { view: LoanView; years: LoanYears; cik: string; search: string; pik: boolean };
+export type LoanFilters = { view: LoanView; years: LoanYears; cik: string; search: string; pik: boolean; nonAccrual: boolean };
 
 /** label is the SEC ticker when sources agree on exactly one, otherwise the registrant name. */
 export type Lender = { label: string; name: string };
@@ -41,7 +41,12 @@ export type LoanRow = {
   maturity: string;
   maturityNote: string | null;
   principal: string;
+  value: string;
+  fairValue: string;
   spread: string;
+  /** True when spread holds the full interest rate because no spread is tagged. */
+  allIn: boolean;
+  nonAccrual: boolean;
   pik: string;
   pikNote: string | null;
   reportDate: string;
@@ -58,6 +63,8 @@ export type LoanGroup = {
   lenders: Lender[];
   totals: string[];
   totalNote: string | null;
+  value: string;
+  nonAccrual: number;
   spread: Summary;
   pik: Summary;
   filing: Summary & { url: string | null };
@@ -65,7 +72,7 @@ export type LoanGroup = {
   loans: LoanRow[];
 };
 
-export type LoanCoverage = { cik: string; name: string; ticker: string | null; reportDate: string; comparedDate: string; lines: string; withMaturity: string };
+export type LoanCoverage = { cik: string; name: string; ticker: string | null; reportDate: string; comparedDate: string; lines: string; withMaturity: string; nonAccrual: string | null };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -80,7 +87,7 @@ export function parseLoanFilters(params: Record<string, string | string[] | unde
   const search = one(params.q);
   if (!LOAN_VIEWS.some((item) => item.value === view) || !LOAN_YEARS.some((item) => item.value === years)) return null;
   if ((cik !== "" && !/^[0-9]{10}$/.test(cik)) || search.length > LOANS_SEARCH_LIMIT) return null;
-  return { view: view as LoanView, years: years as LoanYears, cik, search, pik: one(params.pik) === "1" };
+  return { view: view as LoanView, years: years as LoanYears, cik, search, pik: one(params.pik) === "1", nonAccrual: one(params.nonaccrual) === "1" };
 }
 
 export function loansHref(filters: LoanFilters, page: number): string {
@@ -88,6 +95,7 @@ export function loansHref(filters: LoanFilters, page: number): string {
   if (filters.cik !== "") params.set("bdc", filters.cik);
   if (filters.search !== "") params.set("q", filters.search);
   if (filters.pik) params.set("pik", "1");
+  if (filters.nonAccrual) params.set("nonaccrual", "1");
   if (page > 1) params.set("page", String(page));
   return `/loans?${params.toString()}`;
 }
@@ -116,6 +124,15 @@ export function spreadText(state: string, percent: string | null, pikState: stri
   return percentText(state, percent, pikState === "NOT_TAGGED" ? "Not reported" : "See filing");
 }
 
+export const ALL_IN_NOTE = "All-in rate";
+
+// The percentage is computed in SQL. Nothing is calculated across two currencies.
+export function valueText(state: string | null, percent: string | null): string {
+  if (state === "COMPUTED" && percent != null) return `${percent}%`;
+  if (state === "NO_BALANCE") return "No balance";
+  return state === "CURRENCY_DIFFERS" ? "Currency differs" : "Unknown";
+}
+
 const PERCENT = /^-?\d+(\.\d+)?%$/;
 
 /** Lowest and highest printed rate. Null when no loan has a single reported rate. */
@@ -126,8 +143,11 @@ function rateRange(rates: string[]): { text: string; count: number } | null {
   return { text: low === high ? low : `${low} – ${high}`, count: sorted.length };
 }
 
-export function spreadSummary(rates: string[]): Summary {
-  const range = rateRange(rates);
+export function spreadSummary(loans: Pick<LoanRow, "spread" | "allIn">[]): Summary {
+  const rates = loans.map((loan) => loan.spread);
+  const range = rateRange(loans.filter((loan) => !loan.allIn).map((loan) => loan.spread));
+  const allIn = range == null ? rateRange(rates) : null;
+  if (allIn != null) return { text: allIn.text, note: allIn.count < rates.length ? `${ALL_IN_NOTE} on ${allIn.count} of ${rates.length} loans` : ALL_IN_NOTE };
   if (range == null) return { text: rates.every((rate) => rate === rates[0]) ? rates[0] : "See filing", note: null };
   const missing = rates.length - range.count;
   return { text: range.text, note: missing > 0 ? `No single spread on ${missing} of ${rates.length} loans` : null };

@@ -2,10 +2,11 @@
 
 import { Fragment, useState } from "react";
 import { StateText } from "@/components/StateText";
+import { ALL_IN_NOTE } from "@/lib/loan-maturities";
 import type { Lender, LoanGroup, LoanRow } from "@/lib/loan-maturities";
 
 // Borrower rows and loan rows share these columns, so every value lines up whichever borrowers are open.
-const WIDTHS = ["w-[27%]", "w-[5%]", "w-[10%]", "w-[15%]", "w-[14%]", "w-[10%]", "w-[10%]", "w-[9%]"];
+const WIDTHS = ["w-[24%]", "w-[5%]", "w-[7%]", "w-[14%]", "w-[13%]", "w-[10%]", "w-[10%]", "w-[9%]", "w-[8%]"];
 const CELL = "px-2 py-1.5";
 const NUMBER = `${CELL} whitespace-nowrap md:text-right tabular-nums`;
 const NOTE = "block whitespace-normal text-xs font-normal text-muted";
@@ -17,15 +18,22 @@ function LenderText({ lender }: { lender: Lender }) {
     : <abbr title={lender.name} className="no-underline">{lender.label}</abbr>;
 }
 
+const ALERT = "inline-block shrink-0 whitespace-nowrap rounded border border-amber-700/40 bg-amber-50 px-1.5 text-xs font-semibold leading-[18px] text-amber-900";
+
 function RateText({ text, strong = false }: { text: string; strong?: boolean }) {
-  const absent = text === "Not reported" || text === "See filing";
+  const absent = ["Not reported", "See filing", "No balance", "Currency differs"].includes(text);
   return <span className={absent ? "text-muted" : strong ? "font-semibold" : undefined}>{text}</span>;
 }
 
 function LoanLine({ loan }: { loan: LoanRow }) {
   return (
     <tr className="border-b border-line bg-white align-top">
-      <td data-label="Loan" className={`${CELL} pl-7`}><StateText text={loan.loan} /></td>
+      <td data-label="Loan" className={`${CELL} pl-7`}>
+        <span className="flex items-start justify-between gap-2">
+          <span><StateText text={loan.loan} /></span>
+          {loan.nonAccrual ? <span className={ALERT}>Non-accrual</span> : null}
+        </span>
+      </td>
       {/* The loan count applies to borrower rows only. */}
       <td className="max-md:hidden!" />
       <td data-label="Lender" className={CELL}><LenderText lender={loan.lender} /></td>
@@ -34,7 +42,11 @@ function LoanLine({ loan }: { loan: LoanRow }) {
         {loan.maturityNote ? <span className={NOTE}>{loan.maturityNote}</span> : null}
       </td>
       <td data-label="Principal" className={NUMBER}><StateText text={loan.principal} /></td>
-      <td data-label="Spread" className={NUMBER}><RateText text={loan.spread} /></td>
+      <td data-label="Value" title={`Fair value: ${loan.fairValue}`} className={NUMBER}><RateText text={loan.value} /></td>
+      <td data-label="Spread" className={NUMBER}>
+        <RateText text={loan.spread} />
+        {loan.allIn ? <span className={NOTE}>{ALL_IN_NOTE}</span> : null}
+      </td>
       <td data-label="PIK" className={NUMBER}>
         <RateText text={loan.pik} strong />
         {loan.pikNote ? <span className={NOTE}>{loan.pikNote}</span> : null}
@@ -57,7 +69,7 @@ export function LoanGroupTable({ groups }: { groups: LoanGroup[] }) {
   });
   return (
     <div className="mt-2 overflow-x-auto">
-      <table aria-label="Borrowers" className="record-table w-full min-w-[72rem] table-fixed border-collapse text-sm">
+      <table aria-label="Borrowers" className="record-table w-full min-w-[78rem] table-fixed border-collapse text-sm">
         <colgroup className="max-md:hidden">
           {WIDTHS.map((width, index) => <col key={index} className={width} />)}
         </colgroup>
@@ -68,6 +80,7 @@ export function LoanGroupTable({ groups }: { groups: LoanGroup[] }) {
             <th scope="col" className={CELL}>Lender</th>
             <th scope="col" className={CELL}>Maturity</th>
             <th scope="col" className={NUMBER}>Principal<span className={NOTE}>Borrower totals calculated</span></th>
+            <th scope="col" className={NUMBER}>Value<span className={NOTE}>% of principal, calculated</span></th>
             <th scope="col" className={NUMBER}>Spread</th>
             <th scope="col" className={NUMBER}>PIK</th>
             <th scope="col" className={NUMBER}>Filing</th>
@@ -82,10 +95,15 @@ export function LoanGroupTable({ groups }: { groups: LoanGroup[] }) {
                 {/* The button carries the keyboard and screen-reader behaviour; its click reaches the row. */}
                 <tr onClick={() => toggle(group.id)} className={`cursor-pointer border-b border-line align-top hover:bg-white ${open ? "bg-white" : ""}`}>
                   <td data-label="Borrower" className={CELL}>
-                    <button type="button" aria-expanded={open} aria-controls={open ? panel : undefined} className="flex gap-2 text-left font-semibold">
-                      <span aria-hidden="true" className="w-3 shrink-0 text-muted">{open ? "▾" : "▸"}</span>
-                      {group.borrower}
-                    </button>
+                    <span className="flex items-start justify-between gap-2">
+                      <button type="button" aria-expanded={open} aria-controls={open ? panel : undefined} className="flex gap-2 text-left font-semibold">
+                        <span aria-hidden="true" className="w-3 shrink-0 text-muted">{open ? "▾" : "▸"}</span>
+                        {group.borrower}
+                      </button>
+                      {group.nonAccrual > 0 ? (
+                        <span className={ALERT}>Non-accrual{group.nonAccrual < group.loans.length ? ` ${group.nonAccrual} of ${group.loans.length}` : ""}</span>
+                      ) : null}
+                    </span>
                   </td>
                   <td data-label="Loans" className={NUMBER}>{group.loans.length}</td>
                   <td data-label="Lender" className={CELL}>
@@ -99,6 +117,7 @@ export function LoanGroupTable({ groups }: { groups: LoanGroup[] }) {
                     {group.totals.map((total) => <span key={total} className="block"><StateText text={total} /></span>)}
                     {group.totalNote ? <span className={NOTE}>{group.totalNote}</span> : null}
                   </td>
+                  <td data-label="Value" className={`${NUMBER} font-semibold`}><RateText text={group.value} /></td>
                   <td data-label="Spread" className={NUMBER}>
                     <RateText text={group.spread.text} />
                     {group.spread.note ? <span className={NOTE}>{group.spread.note}</span> : null}

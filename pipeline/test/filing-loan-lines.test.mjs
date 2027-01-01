@@ -17,7 +17,7 @@ const read = (contexts, rows) => extractFilingLoanLines(doc(contexts, rows), PER
 test("reads the Maturity column by row context and never the acquisition date", () => {
   const [line] = read(
     [context("c-1", "TEST BORROWER A | First lien loan | Non-Affiliated"), context("c-2", "TEST BORROWER A | First lien loan | Non-Affiliated", "2098-12-31")],
-    [row("TEST BORROWER A (3)(4)", "01/2090", "04/2099", spread("f-1", "c-1", "5.25") + principal("f-2", "c-1", "1,000", "eur")),
+    [row("TEST BORROWER A (3)(4)", "01/2090", "04/2099", `${spread("f-1", "c-1", "5.25")}</td><td>\u20ac</td><td>${principal("f-2", "c-1", "1,000", "eur")}`),
       row("TEST BORROWER A", "01/2090", "05/2099", spread("f-3", "c-2", "5.25"))],
   );
   assert.deepEqual(line.maturity, { state: "MONTH", raw: "04/2099", year: 2099, month: 4, day: null });
@@ -53,6 +53,39 @@ test("reports facts that disagree on one context as multiple values", () => {
     [row("A", "01/2090", "04/2099", spread("f-1", "c-1", "5.00") + principal("f-2", "c-1", "1") + principal("f-3", "c-1", "2"))]);
   assert.equal(line.principal.state, "MULTIPLE_VALUES");
   assert.equal(line.principal.value, null);
+});
+
+test("reads non-accrual only from a linked footnote for this period end", () => {
+  const body = (notes) => doc(
+    [context("c-1", "TEST BORROWER A | Term loan"), context("c-2", "TEST BORROWER B | Term loan")],
+    [row("A", "01/2090", "04/2099", principal("f-1", "c-1", "10")), row("B", "01/2090", "04/2099", principal("f-2", "c-2", "10"))],
+  ) + notes;
+  const note = (id, text) => `<ix:footnote id="${id}">${text}</ix:footnote>`;
+  const link = (from, to) => `<ix:relationship fromRefs="${from}" toRefs="${to}"/>`;
+  const states = (notes) => extractFilingLoanLines(body(notes), PERIOD).map((l) => l.accrual.state);
+  assert.deepEqual(states(note("fn-1", "Loan was on non-accrual status as of September 30, 2099.") + link("f-1", "fn-1")), ["NON_ACCRUAL", "NOT_MARKED"]);
+  assert.deepEqual(states(note("fn-1", "Loan was on non-accrual status as of December 31, 2098.") + link("f-1", "fn-1")), ["UNAVAILABLE", "UNAVAILABLE"]);
+  assert.deepEqual(states(note("fn-1", "A portion of this loan was on non-accrual status as of September 30, 2099.") + link("f-1", "fn-1")), ["UNAVAILABLE", "UNAVAILABLE"]);
+});
+
+test("reads fair value and the all-in rate with their own states", () => {
+  const [line] = read([context("c-1", "TEST BORROWER A | Term loan")], [row("A", "01/2090", "04/2099", principal("f-1", "c-1", "10")
+    + fact("f-2", "c-1", "InvestmentOwnedAtFairValue", "7.8", 'unitRef="usd" scale="3"') + fact("f-3", "c-1", "InvestmentInterestRate", "9.75", 'unitRef="pure" scale="-2"'))]);
+  assert.deepEqual([line.fairValue.value, line.fairValue.currency, line.interestRate.value], ["7800", "USD", "0.0975"]);
+  assert.equal(line.spread.state, "NOT_TAGGED");
+});
+
+test("does not trust a currency tag that the printed row contradicts", () => {
+  const currency = (name, symbol, unit) => {
+    const [line] = read([context("c-1", name)], [row("A", "01/2090", "04/2099", `${symbol}</td><td>${principal("f-1", "c-1", "10", unit)}`)]);
+    return [line.principal.currency, line.principal.currencyTagged];
+  };
+  assert.deepEqual(currency("TEST BORROWER A | Term loan", "\u20ac", "usd"), ["EUR", "USD"]);
+  assert.deepEqual(currency("TEST BORROWER A | Term loan", "\u20ac</td><td>\u00a3", "usd"), [null, "USD"]);
+  assert.deepEqual(currency("TEST BORROWER A | Term loan", "\u20ac", "eur"), ["EUR", null]);
+  assert.deepEqual(currency("TEST BORROWER A | Term loan", "$", "usd"), ["USD", null]);
+  assert.deepEqual(currency("TEST BORROWER A | Term loan", "", "eur"), [null, "EUR"]);
+  assert.deepEqual(currency("TEST BORROWER A | Term loan", "EUR", "eur"), ["EUR", null]);
 });
 
 test("removes a line number only when the printed name confirms it", () => {
