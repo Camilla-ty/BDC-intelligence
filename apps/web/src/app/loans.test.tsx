@@ -7,7 +7,7 @@ vi.mock("@/server/sql-text", () => ({ executeSql: mocks.executeSql }));
 vi.mock("@/server/auth/access", () => ({ requireAuthenticatedUser: mocks.requireAuthenticatedUser }));
 
 import LoansPage from "@/app/loans/page";
-import { amountText, filingSummary, loanSourceUrl, LOANS_GONE_NOTE, LOANS_INVALID_FILTER, LOANS_READ_ERROR, maturityText, pageNumbers, parseLoanFilters, pikSummary, spreadSummary, spreadText, valueText } from "@/lib/loan-maturities";
+import { amountText, filingSummary, loanSourceUrl, LOANS_GONE_NOTE, LOANS_INVALID_FILTER, LOANS_READ_ERROR, maturityRange, maturityText, pageNumbers, parseLoanFilters, pikSummary, spreadSummary, spreadText, valueText } from "@/lib/loan-maturities";
 import { loanListSql } from "@/server/load-loan-maturities";
 
 const URL_TEST = "https://www.sec.gov/Archives/edgar/data/9999999901/000000000099000001/test-only.htm";
@@ -82,13 +82,18 @@ describe("Maturing loans", () => {
     expect(screen.getByText("USD 2,000.5")).toBeTruthy();
     // No single SEC ticker: the full name is shown instead.
     expect(screen.getByText("TEST BDC 2")).toBeTruthy();
-    expect(screen.getByText("Apr 2028 – Sep 2028")).toBeTruthy();
+    // A closed row shortens the range and keeps its note as a marker; opening it shows both in full.
+    expect(screen.getByText("Apr – Sep 2028")).toBeTruthy();
+    expect(screen.getByText("All-in rate on 1 of 2 loans").className).toBe("sr-only");
     expect(screen.getByText("Non-accrual 1 of 2")).toBeTruthy();
     expect(screen.getByText("Currency differs")).toBeTruthy();
     expect(screen.queryByText("150%")).toBeNull();
     expect(screen.getByText("All-in rate on 1 of 2 loans")).toBeTruthy();
     expect(screen.getByText("No single amount on 1 of 2 loans")).toBeTruthy();
     expect(screen.getAllByText("EUR 1,000")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "TEST BORROWER A" }));
+    expect(screen.getByText("Apr 2028 – Sep 2028")).toBeTruthy();
+    expect(screen.getByText("All-in rate on 1 of 2 loans").className).not.toBe("sr-only");
   });
 
   it("shows the range, every page number, and a disabled Previous on the first page", async () => {
@@ -168,6 +173,10 @@ describe("Maturing loans", () => {
   it("keeps unknown values and refuses non-SEC links", () => {
     expect(maturityText(null, null, null)).toBe("Unknown");
     expect(maturityText(2099, 9, 30)).toBe("30 Sep 2099");
+    expect(maturityRange("30 Sep 2099", null)).toBe("30 Sep 2099");
+    expect(maturityRange("1 Feb 2099", "30 Sep 2099")).toBe("Feb – Sep 2099");
+    expect(maturityRange("Feb 2098", "Sep 2099")).toBe("Feb 2098 – Sep 2099");
+    expect(maturityRange("Feb 2098", "Unknown")).toBe("Feb 2098 – Unknown");
     expect(amountText("NOT_TAGGED", null, null)).toBe("Unknown");
     expect(amountText("REPORTED", "0", "USD")).toBe("USD 0");
     expect(loanSourceUrl("https://example.test/x", "f-1")).toBeNull();

@@ -8,7 +8,7 @@ export const LOANS_EMPTY = "No loan line matches these filters. A missing loan i
 export const LOANS_NOTE =
   "Dates and amounts are as printed in each BDC's latest loaded filing. Loans are grouped by printed borrower name, which is not a verified legal entity.";
 export const LOANS_TOTAL_NOTE =
-  "Borrower rows summarize the loans matching your filters. Total principal is calculated here, and is Unknown when any of those loans has no single reported amount. Spread and PIK show the lowest and highest reported rate. Value is fair value as a percentage of principal, both as reported by the BDC and often rounded. It is not calculated when the two are in different currencies. Where the filing gives a full interest rate but no spread, that rate is shown and marked All-in rate. See filing means the loan has PIK but no separate spread is tagged. Non-accrual means the BDC marks the loan that way in its latest filing.";
+  "Borrower rows summarize the loans matching your filters. A * marks a note: hover over it or open the row to read it. Total principal is calculated here, and is Unknown when any of those loans has no single reported amount. Spread and PIK show the lowest and highest reported rate. Value is fair value as a percentage of principal, both as reported by the BDC and often rounded. It is not calculated when the two are in different currencies. Where the filing gives a full interest rate but no spread, that rate is shown and marked All-in rate. See filing means the loan has PIK but no separate spread is tagged. Non-accrual means the BDC marks the loan that way in its latest filing.";
 export const LOANS_GONE_NOTE =
   "These lines were in the earlier filing but not the latest one. The loan may have been repaid, refinanced, sold, or renamed. Check before acting.";
 export const LOANS_CHANGED_NOTE =
@@ -104,6 +104,15 @@ export function maturityText(year: number | null, month: number | null, day: num
   const name = month == null ? undefined : MONTHS[month - 1];
   if (year == null || name == null) return "Unknown";
   return day == null ? `${name} ${year}` : `${day} ${name} ${year}`;
+}
+
+/** Short form for a closed row: months only, and one year when both share it. The open row keeps the days. */
+export function maturityRange(first: string, last: string | null): string {
+  if (last == null) return first;
+  const [from, to] = [first, last].map((date) => date.replace(/^\d{1,2} (?=[A-Z])/, ""));
+  if (from === to) return from;
+  const [fromMonth, fromYear] = from.split(" ");
+  return fromYear != null && fromYear === to.split(" ")[1] ? `${fromMonth} – ${to}` : `${from} – ${to}`;
 }
 
 export function amountText(state: string, amount: string | null, currency: string | null): string {
