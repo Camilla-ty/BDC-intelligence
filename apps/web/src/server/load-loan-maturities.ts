@@ -1,6 +1,6 @@
 import {
-  amountText, loanSourceUrl, loanText, LOANS_PAGE_SIZE, LOANS_READ_ERROR, maturityNote, maturityText, percentText, pikNote,
-  type LoanCoverage, type LoanFilters, type LoanGroup, type LoanRow,
+  amountText, filingSummary, loanSourceUrl, loanText, LOANS_PAGE_SIZE, LOANS_READ_ERROR, maturityNote, maturityText, percentText, pikNote,
+  pikSummary, spreadSummary, type Lender, type LoanCoverage, type LoanFilters, type LoanGroup, type LoanRow,
 } from "@/lib/loan-maturities";
 import { requireAuthenticatedUser } from "@/server/auth/access";
 import { executeSql } from "@/server/sql-text";
@@ -41,9 +41,7 @@ hits AS MATERIALIZED (
          COALESCE(l.principal_state = 'REPORTED' AND l.principal_amount IS NOT NULL, false) AS has_amount
   FROM base l WHERE ${where.join(" AND ")}),
 grp AS MATERIALIZED (
-  SELECT k, min(due) AS due, min(borrower_text) AS name, count(DISTINCT registrant_cik) AS lenders,
-         min(COALESCE(registrant_name, registrant_cik)) AS lender, count(*) FILTER (WHERE NOT has_amount) AS missing,
-         bool_or(COALESCE(pik_state = 'REPORTED' AND pik_rate > 0, false)) AS pik,
+  SELECT k, min(due) AS due, min(borrower_text) AS name, count(*) FILTER (WHERE NOT has_amount) AS missing,
          bool_or(COALESCE(maturity_change IN ('LATER', 'EARLIER'), false)) AS changed
   FROM hits GROUP BY k),
 shown AS MATERIALIZED (
@@ -69,12 +67,16 @@ total AS (
 SELECT jsonb_build_object(
   'total', (SELECT count(*) FROM hits),
   'borrowers', (SELECT count(*) FROM grp),
+  'tickers', COALESCE((SELECT jsonb_object_agg(lpad(a.cik::text, 10, '0'), a.ticker) FROM (
+    SELECT cik, min(raw_value) AS ticker FROM registry.current_registrant_attribute
+    WHERE attribute_code = 'TICKER' AND cik IN (SELECT DISTINCT registrant_cik::bigint FROM base)
+    GROUP BY cik HAVING count(DISTINCT raw_value) = 1) a), '{}'::jsonb),
   'coverage', COALESCE((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.name, c.cik) FROM (
     SELECT registrant_cik AS cik, min(registrant_name) AS name, max(report_date)::text AS report_date,
            max(compared_report_date)::text AS compared_date, count(*) AS lines, count(maturity_year) AS with_maturity
     FROM base WHERE listing_state = 'CURRENT' GROUP BY registrant_cik) c), '[]'::jsonb),
   'groups', COALESCE((SELECT jsonb_agg(jsonb_build_object(
-      'borrower', s.name, 'lenders', s.lenders, 'lender', s.lender, 'missing', s.missing, 'pik', s.pik, 'changed', s.changed,
+      'borrower', s.name, 'missing', s.missing, 'changed', s.changed,
       'totals', COALESCE(t.totals, '[]'::jsonb), 'loans', l.loans) ORDER BY s.ord)
     FROM shown s JOIN loan l ON l.k = s.k LEFT JOIN total t ON t.k = s.k), '[]'::jsonb)
 );
@@ -86,14 +88,16 @@ type Json = Record<string, unknown>;
 const text = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value : null);
 const whole = (value: unknown): number | null => (typeof value === "number" && Number.isSafeInteger(value) ? value : null);
 
-function rowFrom(row: Json): LoanRow | null {
+function rowFrom(row: Json, tickers: Json): LoanRow | null {
   const id = text(row.id);
   const borrower = text(row.borrower_text);
   if (id == null || borrower == null) return null;
+  const cik = text(row.registrant_cik);
+  const name = text(row.registrant_name) ?? cik ?? "Unknown";
   return {
     id,
     borrower,
-    lender: text(row.registrant_name) ?? text(row.registrant_cik) ?? "Unknown",
+    lender: { label: (cik == null ? null : text(tickers[cik])) ?? name, name },
     loan: loanText(text(row.instrument_raw), text(row.section_raw)),
     maturity: maturityText(whole(row.maturity_year), whole(row.maturity_month), whole(row.maturity_day)),
     maturityNote: maturityNote(text(row.maturity_change) ?? "", text(row.prior_maturity_raw)),
@@ -106,28 +110,30 @@ function rowFrom(row: Json): LoanRow | null {
   };
 }
 
-function groupFrom(group: Json): LoanGroup | null {
+function groupFrom(group: Json, tickers: Json): LoanGroup | null {
   const borrower = text(group.borrower);
-  const lenders = whole(group.lenders);
   const missing = whole(group.missing);
-  if (borrower == null || lenders == null || missing == null || !Array.isArray(group.loans) || !Array.isArray(group.totals)) return null;
+  if (borrower == null || missing == null || !Array.isArray(group.loans) || !Array.isArray(group.totals)) return null;
   const loans: LoanRow[] = [];
   for (const item of group.loans) {
-    const loan = rowFrom(item as Json);
+    const loan = rowFrom(item as Json, tickers);
     if (loan == null) return null;
     loans.push(loan);
   }
   if (loans.length === 0) return null;
+  const lenders = new Map<string, Lender>(loans.map((loan) => [loan.lender.name, loan.lender]));
   const last = loans[loans.length - 1].maturity;
   return {
     id: loans[0].id,
     borrower,
     maturity: loans[0].maturity,
     lastMaturity: last === loans[0].maturity ? null : last,
-    lender: lenders === 1 ? (text(group.lender) ?? "Unknown") : `${lenders} BDCs`,
+    lenders: [...lenders.values()].sort((a, b) => (a.label < b.label ? -1 : 1)),
     totals: missing > 0 ? ["Unknown"] : (group.totals as Json[]).map((item) => amountText("REPORTED", text(item.amount), text(item.currency))),
     totalNote: missing > 0 ? `No single amount on ${missing} of ${loans.length} loans` : null,
-    pik: group.pik === true,
+    spread: spreadSummary(loans.map((loan) => loan.spread)),
+    pik: pikSummary(loans.map((loan) => loan.pik)),
+    filing: filingSummary(loans),
     changed: group.changed === true,
     loans,
   };
@@ -145,11 +151,13 @@ export async function loadLoanMaturities(filters: LoanFilters, page: number): Pr
     const total = whole(body.total);
     const borrowers = whole(body.borrowers);
     if (total == null || borrowers == null || !Array.isArray(body.groups) || !Array.isArray(body.coverage)) return FAILED;
-    const groups = body.groups.map((group) => groupFrom(group as Json));
+    const tickers = (body.tickers ?? {}) as Json;
+    const groups = body.groups.map((group) => groupFrom(group as Json, tickers));
     if (groups.some((group) => group == null)) return FAILED;
     const coverage = (body.coverage as Json[]).map((item) => ({
       cik: text(item.cik) ?? "",
       name: text(item.name) ?? text(item.cik) ?? "Unknown",
+      ticker: text(tickers[text(item.cik) ?? ""]),
       reportDate: text(item.report_date) ?? "Unknown",
       comparedDate: text(item.compared_date) ?? "Unknown",
       lines: String(item.lines),

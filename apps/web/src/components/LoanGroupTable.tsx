@@ -2,26 +2,32 @@
 
 import { Fragment, useState } from "react";
 import { StateText } from "@/components/StateText";
-import type { LoanGroup, LoanRow } from "@/lib/loan-maturities";
+import type { Lender, LoanGroup, LoanRow } from "@/lib/loan-maturities";
 
 // Borrower rows and loan rows share these columns, so every value lines up whichever borrowers are open.
-const WIDTHS = ["w-[24%]", "w-[5%]", "w-[16%]", "w-[15%]", "w-[14%]", "w-[7%]", "w-[10%]", "w-[9%]"];
+const WIDTHS = ["w-[27%]", "w-[5%]", "w-[10%]", "w-[15%]", "w-[14%]", "w-[10%]", "w-[10%]", "w-[9%]"];
 const CELL = "px-2 py-1.5";
 const NUMBER = `${CELL} whitespace-nowrap md:text-right tabular-nums`;
 const NOTE = "block whitespace-normal text-xs font-normal text-muted";
 const BADGE = "inline-block whitespace-nowrap rounded border border-line bg-white px-1.5 text-xs leading-[18px] text-foreground";
 
-/** A column that does not apply to this kind of row. It is not a missing value. */
-function NotApplicable() {
-  return <td className="max-md:hidden!" />;
+function LenderText({ lender }: { lender: Lender }) {
+  return lender.label === lender.name
+    ? <StateText text={lender.name} />
+    : <abbr title={lender.name} className="no-underline">{lender.label}</abbr>;
+}
+
+function PikText({ text }: { text: string }) {
+  return <span className={text === "Not reported" ? "text-muted" : "font-semibold"}>{text}</span>;
 }
 
 function LoanLine({ loan }: { loan: LoanRow }) {
   return (
     <tr className="border-b border-line bg-white align-top">
       <td data-label="Loan" className={`${CELL} pl-7`}><StateText text={loan.loan} /></td>
-      <NotApplicable />
-      <td data-label="Lender" className={CELL}>{loan.lender}</td>
+      {/* The loan count applies to borrower rows only. */}
+      <td className="max-md:hidden!" />
+      <td data-label="Lender" className={CELL}><LenderText lender={loan.lender} /></td>
       <td data-label="Maturity" className={CELL}>
         <StateText text={loan.maturity} />
         {loan.maturityNote ? <span className={NOTE}>{loan.maturityNote}</span> : null}
@@ -29,7 +35,7 @@ function LoanLine({ loan }: { loan: LoanRow }) {
       <td data-label="Principal" className={NUMBER}><StateText text={loan.principal} /></td>
       <td data-label="Spread" className={NUMBER}><StateText text={loan.spread} /></td>
       <td data-label="PIK" className={NUMBER}>
-        {loan.pik}
+        <PikText text={loan.pik} />
         {loan.pikNote ? <span className={NOTE}>{loan.pikNote}</span> : null}
       </td>
       <td data-label="Filing" className={NUMBER}>
@@ -81,7 +87,9 @@ export function LoanGroupTable({ groups }: { groups: LoanGroup[] }) {
                     </button>
                   </td>
                   <td data-label="Loans" className={NUMBER}>{group.loans.length}</td>
-                  <td data-label="Lender" className={CELL}>{group.lender}</td>
+                  <td data-label="Lender" className={CELL}>
+                    {group.lenders.map((lender, index) => <Fragment key={lender.name}>{index > 0 ? ", " : ""}<LenderText lender={lender} /></Fragment>)}
+                  </td>
                   <td data-label="Maturity" className={CELL}>
                     <StateText text={group.lastMaturity ? `${group.maturity} – ${group.lastMaturity}` : group.maturity} />
                     {group.changed ? <span className="block"><span className={BADGE}>Date changed</span></span> : null}
@@ -90,9 +98,20 @@ export function LoanGroupTable({ groups }: { groups: LoanGroup[] }) {
                     {group.totals.map((total) => <span key={total} className="block"><StateText text={total} /></span>)}
                     {group.totalNote ? <span className={NOTE}>{group.totalNote}</span> : null}
                   </td>
-                  <NotApplicable />
-                  {group.pik ? <td data-label="PIK" className={NUMBER}><span className={BADGE}>Reported</span></td> : <NotApplicable />}
-                  <NotApplicable />
+                  <td data-label="Spread" className={NUMBER}>
+                    <StateText text={group.spread.text} />
+                    {group.spread.note ? <span className={NOTE}>{group.spread.note}</span> : null}
+                  </td>
+                  <td data-label="PIK" className={NUMBER}>
+                    <PikText text={group.pik.text} />
+                    {group.pik.note ? <span className={NOTE}>{group.pik.note}</span> : null}
+                  </td>
+                  <td data-label="Filing" className={NUMBER}>
+                    {group.filing.url ? (
+                      <a href={group.filing.url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} className="text-accent">{group.filing.text}</a>
+                    ) : <StateText text={group.filing.text} />}
+                    {group.filing.note ? <span className={NOTE}>{group.filing.note}</span> : null}
+                  </td>
                 </tr>
               </tbody>
               {open ? (

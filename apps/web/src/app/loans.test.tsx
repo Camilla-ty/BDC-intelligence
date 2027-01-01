@@ -7,7 +7,7 @@ vi.mock("@/server/sql-text", () => ({ executeSql: mocks.executeSql }));
 vi.mock("@/server/auth/access", () => ({ requireAuthenticatedUser: mocks.requireAuthenticatedUser }));
 
 import LoansPage from "@/app/loans/page";
-import { amountText, loanSourceUrl, LOANS_GONE_NOTE, LOANS_INVALID_FILTER, LOANS_READ_ERROR, maturityText, pageNumbers, parseLoanFilters } from "@/lib/loan-maturities";
+import { amountText, filingSummary, loanSourceUrl, LOANS_GONE_NOTE, LOANS_INVALID_FILTER, LOANS_READ_ERROR, maturityText, pageNumbers, parseLoanFilters, pikSummary, spreadSummary } from "@/lib/loan-maturities";
 import { loanListSql } from "@/server/load-loan-maturities";
 
 const URL_TEST = "https://www.sec.gov/Archives/edgar/data/9999999901/000000000099000001/test-only.htm";
@@ -18,12 +18,12 @@ const ROW = {
   spread_percent: null, pik_state: "REPORTED", pik_percent: "2", pik_change: "NEW", report_date: "2099-09-30", source_fact_id: "f-1", document_url: URL_TEST,
 };
 const GROUP = {
-  borrower: "TEST BORROWER A", lenders: 1, lender: "TEST BDC 1", missing: 0, pik: true, changed: true,
+  borrower: "TEST BORROWER A", missing: 0, changed: true,
   totals: [{ currency: "EUR", amount: "1000" }], loans: [ROW],
 };
 const body = (groups: unknown[], borrowers = groups.length) => ({
   ok: true,
-  text: JSON.stringify({ total: borrowers, borrowers, groups, coverage: [{ cik: "9999999901", name: "TEST BDC 1", report_date: "2099-09-30", compared_date: "2099-06-30", lines: 3, with_maturity: 2 }] }),
+  text: JSON.stringify({ total: borrowers, borrowers, groups, tickers: { "9999999901": "TESTX" }, coverage: [{ cik: "9999999901", name: "TEST BDC 1", report_date: "2099-09-30", compared_date: "2099-06-30", lines: 3, with_maturity: 2 }] }),
 });
 const open = async (params: Record<string, string> = {}) => render(await LoansPage({ searchParams: Promise.resolve(params) }));
 
@@ -40,7 +40,15 @@ describe("Maturing loans", () => {
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByText("Date changed")).toBeTruthy();
     expect(screen.getByText("EUR 1,000")).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "2099-09-30" })).toBeNull();
+    // A closed row already carries the spread, PIK, and filing of its loan.
+    expect(screen.getByText("Unknown")).toBeTruthy();
+    expect(screen.getByText("2%")).toBeTruthy();
+    const filing = screen.getByRole("link", { name: "2099-09-30" });
+    expect(filing.getAttribute("href")).toBe(`${URL_TEST}#f-1`);
+    fireEvent.click(filing);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByText("TESTX").getAttribute("title")).toBe("TEST BDC 1");
+    expect(screen.getByRole("option", { name: "TESTX · TEST BDC 1" })).toBeTruthy();
     fireEvent.click(button);
     expect(button.getAttribute("aria-expanded")).toBe("true");
     const loans = within(screen.getByRole("rowgroup", { name: "Loans to TEST BORROWER A" }));
@@ -59,14 +67,15 @@ describe("Maturing loans", () => {
   });
 
   it("keeps currencies apart and does not total a group with a missing amount", async () => {
-    const other = { ...ROW, id: "2", maturity_month: 9 };
+    const other = { ...ROW, id: "2", maturity_month: 9, registrant_cik: "9999999902", registrant_name: "TEST BDC 2" };
     mocks.executeSql.mockResolvedValue(body([
-      { ...GROUP, lenders: 2, loans: [ROW, other], totals: [{ currency: "EUR", amount: "1000" }, { currency: "USD", amount: "2000.5" }] },
+      { ...GROUP, loans: [ROW, other], totals: [{ currency: "EUR", amount: "1000" }, { currency: "USD", amount: "2000.5" }] },
       { ...GROUP, borrower: "TEST BORROWER B", missing: 1, loans: [{ ...ROW, id: "3" }, { ...ROW, id: "4" }] },
     ]));
     await open();
     expect(screen.getByText("USD 2,000.5")).toBeTruthy();
-    expect(screen.getByText("2 BDCs")).toBeTruthy();
+    // No single SEC ticker: the full name is shown instead.
+    expect(screen.getByText("TEST BDC 2")).toBeTruthy();
     expect(screen.getByText("Apr 2028 – Sep 2028")).toBeTruthy();
     expect(screen.getByText("No single amount on 1 of 2 loans")).toBeTruthy();
     expect(screen.getAllByText("EUR 1,000")).toHaveLength(1);
@@ -122,6 +131,18 @@ describe("Maturing loans", () => {
     expect(sql).toMatch(/^SET ROLE bdc_reader;/);
     expect(sql).toContain("'%O''TEST\\%%'");
     expect(sql).toContain("OFFSET 50");
+  });
+
+  it("summarizes rates and filings without hiding a missing value", () => {
+    expect(spreadSummary(["8.75%", "10%", "6.5%"])).toEqual({ text: "6.5% – 10%", note: null });
+    expect(spreadSummary(["8%", "8%", "Unknown"])).toEqual({ text: "8%", note: "No single spread on 1 of 3 loans" });
+    expect(spreadSummary(["Unknown", "Unknown"])).toEqual({ text: "Unknown", note: null });
+    expect(pikSummary(["Not reported", "11%"])).toEqual({ text: "11%", note: "On 1 of 2 loans" });
+    expect(pikSummary(["Not reported"])).toEqual({ text: "Not reported", note: null });
+    const loan = (url: string | null) => ({ reportDate: "2099-09-30", sourceUrl: url });
+    expect(filingSummary([loan(`${URL_TEST}#f-1`), loan(`${URL_TEST}#f-2`)])).toEqual({ text: "2099-09-30", url: URL_TEST, note: null });
+    expect(filingSummary([loan(`${URL_TEST}#f-1`), loan(`${URL_TEST}x#f-1`)])).toEqual({ text: "2099-09-30", url: null, note: "2 filings" });
+    expect(filingSummary([loan(null)]).text).toBe("Unavailable");
   });
 
   it("keeps unknown values and refuses non-SEC links", () => {
