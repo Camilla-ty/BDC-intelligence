@@ -49,7 +49,7 @@ export function LoanMaturities({ list, filters, window }: { list: LoanList; filt
     <section>
       <h1 className="text-lg font-semibold text-navy">Maturing loans</h1>
       <p className="mt-1 max-w-3xl text-sm text-muted">{LOANS_NOTE}</p>
-      <LoanFilterBar filters={filters} lenders={list.coverage.map(({ cik, name }) => ({ cik, name }))} />
+      <LoanFilterBar filters={filters} lenders={list.coverage.map(({ cik, name, ticker }) => ({ cik, name: ticker ? `${ticker} · ${name}` : name }))} />
       {filters.view === "gone" ? <p className="mt-3 max-w-3xl text-sm">{LOANS_GONE_NOTE}</p> : null}
       {filters.view === "changed" ? <p className="mt-3 max-w-3xl text-sm">{LOANS_CHANGED_NOTE}</p> : null}
       {list.error ? <p className="mt-6 text-sm">{list.error}</p> : null}
@@ -70,7 +70,7 @@ export function LoanMaturities({ list, filters, window }: { list: LoanList; filt
           <p className="mt-2 font-semibold">Coverage</p>
           {list.coverage.map((bdc) => (
             <p key={bdc.cik}>
-              {bdc.name}: filing for {bdc.reportDate}, compared with {bdc.comparedDate}. Maturity read on {bdc.withMaturity} of {bdc.lines} loan lines.
+              {bdc.ticker ? `${bdc.ticker} (${bdc.name})` : bdc.name}: filing for {bdc.reportDate}, compared with {bdc.comparedDate}. Maturity read on {bdc.withMaturity} of {bdc.lines} loan lines.
             </p>
           ))}
           <p>Other BDCs are not loaded here. That is missing coverage, not zero exposure.</p>

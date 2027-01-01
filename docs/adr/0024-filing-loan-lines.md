@@ -28,6 +28,9 @@ them. The filing's schedule of investments is inline XBRL: each printed row carr
 - The page groups lines by printed borrower name, ignoring punctuation. That is a display grouping,
   not an entity decision. Total principal is an exact SQL sum per currency over the lines matching the
   filters, and is Unknown when any of those lines has no single reported amount.
+- A borrower row also shows the lowest and highest reported spread and PIK rate, and says how many of
+  its loans have none. A lender is shown by its SEC ticker when current sources agree on exactly one,
+  otherwise by its full name.
 - A line missing from the latest filing is shown as no longer listed, never as repaid.
 
 ## Consequences

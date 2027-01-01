@@ -8,7 +8,7 @@ export const LOANS_EMPTY = "No loan line matches these filters. A missing loan i
 export const LOANS_NOTE =
   "Dates and amounts are as printed in each BDC's latest loaded filing. Loans are grouped by printed borrower name, which is not a verified legal entity.";
 export const LOANS_TOTAL_NOTE =
-  "Total principal is calculated here from the loans matching your filters. It is Unknown when any of those loans has no single reported amount.";
+  "Borrower rows summarize the loans matching your filters. Total principal is calculated here, and is Unknown when any of those loans has no single reported amount. Spread and PIK show the lowest and highest reported rate.";
 export const LOANS_GONE_NOTE =
   "These lines were in the earlier filing but not the latest one. The loan may have been repaid, refinanced, sold, or renamed. Check before acting.";
 export const LOANS_CHANGED_NOTE =
@@ -30,10 +30,13 @@ export type LoanView = (typeof LOAN_VIEWS)[number]["value"];
 export type LoanYears = (typeof LOAN_YEARS)[number]["value"];
 export type LoanFilters = { view: LoanView; years: LoanYears; cik: string; search: string; pik: boolean };
 
+/** label is the SEC ticker when sources agree on exactly one, otherwise the registrant name. */
+export type Lender = { label: string; name: string };
+
 export type LoanRow = {
   id: string;
   borrower: string;
-  lender: string;
+  lender: Lender;
   loan: string;
   maturity: string;
   maturityNote: string | null;
@@ -45,20 +48,24 @@ export type LoanRow = {
   sourceUrl: string | null;
 };
 
+export type Summary = { text: string; note: string | null };
+
 export type LoanGroup = {
   id: string;
   borrower: string;
   maturity: string;
   lastMaturity: string | null;
-  lender: string;
+  lenders: Lender[];
   totals: string[];
   totalNote: string | null;
-  pik: boolean;
+  spread: Summary;
+  pik: Summary;
+  filing: Summary & { url: string | null };
   changed: boolean;
   loans: LoanRow[];
 };
 
-export type LoanCoverage = { cik: string; name: string; reportDate: string; comparedDate: string; lines: string; withMaturity: string };
+export type LoanCoverage = { cik: string; name: string; ticker: string | null; reportDate: string; comparedDate: string; lines: string; withMaturity: string };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -102,6 +109,39 @@ export function amountText(state: string, amount: string | null, currency: strin
 export function percentText(state: string, percent: string | null, absent: string): string {
   if (state === "MULTIPLE_VALUES") return "Multiple values";
   return state === "REPORTED" && percent != null ? `${percent}%` : absent;
+}
+
+const PERCENT = /^-?\d+(\.\d+)?%$/;
+
+/** Lowest and highest printed rate. Null when no loan has a single reported rate. */
+function rateRange(rates: string[]): { text: string; count: number } | null {
+  const sorted = rates.filter((rate) => PERCENT.test(rate)).sort((a, b) => Number.parseFloat(a) - Number.parseFloat(b));
+  if (sorted.length === 0) return null;
+  const [low, high] = [sorted[0], sorted[sorted.length - 1]];
+  return { text: low === high ? low : `${low} – ${high}`, count: sorted.length };
+}
+
+export function spreadSummary(rates: string[]): Summary {
+  const range = rateRange(rates);
+  if (range == null) return { text: rates.every((rate) => rate === rates[0]) ? rates[0] : "Unknown", note: null };
+  const missing = rates.length - range.count;
+  return { text: range.text, note: missing > 0 ? `No single spread on ${missing} of ${rates.length} loans` : null };
+}
+
+export function pikSummary(rates: string[]): Summary {
+  const range = rateRange(rates);
+  if (range == null) return { text: rates.includes("Multiple values") ? "Multiple values" : "Not reported", note: null };
+  return { text: range.text, note: range.count < rates.length ? `On ${range.count} of ${rates.length} loans` : null };
+}
+
+/** Links only when every loan comes from the same filing document. */
+export function filingSummary(loans: Pick<LoanRow, "reportDate" | "sourceUrl">[]): LoanGroup["filing"] {
+  const dates = [...new Set(loans.map((loan) => loan.reportDate))].sort();
+  const documents = new Set(loans.map((loan) => loan.sourceUrl?.split("#")[0] ?? null));
+  const [document] = documents;
+  const url = documents.size > 1 || document == null ? null : loans.length === 1 ? loans[0].sourceUrl : document;
+  const text = documents.size === 1 && document == null ? "Unavailable" : dates.join(", ");
+  return { text, url, note: documents.size > 1 && !documents.has(null) ? `${documents.size} filings` : null };
 }
 
 const PIK_NOTES: Record<string, string> = {
