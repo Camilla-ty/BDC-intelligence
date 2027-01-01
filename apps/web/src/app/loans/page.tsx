@@ -19,5 +19,5 @@ export default async function LoansPage({
   }
   const requested = Number(typeof params.page === "string" ? params.page : "1");
   const list = await loadLoanMaturities(filters, requested);
-  return <LoanMaturities list={list} filters={filters} window={pageWindow(requested, list.total)} />;
+  return <LoanMaturities list={list} filters={filters} window={pageWindow(requested, list.borrowers)} />;
 }

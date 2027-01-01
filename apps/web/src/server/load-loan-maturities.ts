@@ -1,6 +1,6 @@
 import {
   amountText, loanSourceUrl, loanText, LOANS_PAGE_SIZE, LOANS_READ_ERROR, maturityNote, maturityText, percentText, pikNote,
-  type LoanCoverage, type LoanFilters, type LoanRow,
+  type LoanCoverage, type LoanFilters, type LoanGroup, type LoanRow,
 } from "@/lib/loan-maturities";
 import { requireAuthenticatedUser } from "@/server/auth/access";
 import { executeSql } from "@/server/sql-text";
@@ -35,23 +35,48 @@ export function loanListSql(filters: LoanFilters, page: number): string {
   return `SET ROLE bdc_reader;
 SET statement_timeout = '30s';
 WITH base AS MATERIALIZED (SELECT * FROM registry.loan_maturity_list),
-hits AS MATERIALIZED (SELECT l.* FROM base l WHERE ${where.join(" AND ")})
+hits AS MATERIALIZED (
+  SELECT l.*, obs.printed_text_key(l.borrower_text) AS k,
+         l.maturity_year * 10000 + l.maturity_month * 100 + COALESCE(l.maturity_day, 99) AS due,
+         COALESCE(l.principal_state = 'REPORTED' AND l.principal_amount IS NOT NULL, false) AS has_amount
+  FROM base l WHERE ${where.join(" AND ")}),
+grp AS MATERIALIZED (
+  SELECT k, min(due) AS due, min(borrower_text) AS name, count(DISTINCT registrant_cik) AS lenders,
+         min(COALESCE(registrant_name, registrant_cik)) AS lender, count(*) FILTER (WHERE NOT has_amount) AS missing,
+         bool_or(COALESCE(pik_state = 'REPORTED' AND pik_rate > 0, false)) AS pik,
+         bool_or(COALESCE(maturity_change IN ('LATER', 'EARLIER'), false)) AS changed
+  FROM hits GROUP BY k),
+shown AS MATERIALIZED (
+  SELECT grp.*, row_number() OVER (ORDER BY due NULLS LAST, name, k) AS ord
+  FROM grp ORDER BY ord LIMIT ${LOANS_PAGE_SIZE} OFFSET ${offset}),
+loan AS (
+  SELECT k, jsonb_agg(jsonb_build_object(
+           'id', line_id::text, 'borrower_text', borrower_text, 'registrant_name', registrant_name, 'registrant_cik', registrant_cik,
+           'instrument_raw', instrument_raw, 'section_raw', section_raw,
+           'maturity_year', maturity_year, 'maturity_month', maturity_month, 'maturity_day', maturity_day,
+           'maturity_change', maturity_change, 'prior_maturity_raw', prior_maturity_raw,
+           'principal_state', principal_state, 'principal_amount', principal_amount::text, 'principal_currency', principal_currency,
+           'spread_state', spread_state, 'spread_percent', trim_scale(spread_rate * 100)::text,
+           'pik_state', pik_state, 'pik_percent', trim_scale(pik_rate * 100)::text, 'pik_change', pik_change,
+           'report_date', report_date::text, 'source_fact_id', source_fact_id, 'document_url', document_url
+         ) ORDER BY due NULLS LAST, registrant_cik, instrument_raw NULLS LAST, line_id) AS loans
+  FROM hits WHERE k IN (SELECT k FROM shown) GROUP BY k),
+total AS (
+  SELECT k, jsonb_agg(jsonb_build_object('currency', principal_currency, 'amount', amount) ORDER BY principal_currency NULLS LAST) AS totals
+  FROM (SELECT k, principal_currency, trim_scale(sum(principal_amount))::text AS amount
+        FROM hits WHERE has_amount AND k IN (SELECT k FROM shown) GROUP BY k, principal_currency) c
+  GROUP BY k)
 SELECT jsonb_build_object(
   'total', (SELECT count(*) FROM hits),
-  'borrowers', (SELECT count(DISTINCT obs.printed_text_key(borrower_text)) FROM hits),
+  'borrowers', (SELECT count(*) FROM grp),
   'coverage', COALESCE((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.name, c.cik) FROM (
     SELECT registrant_cik AS cik, min(registrant_name) AS name, max(report_date)::text AS report_date,
            max(compared_report_date)::text AS compared_date, count(*) AS lines, count(maturity_year) AS with_maturity
     FROM base WHERE listing_state = 'CURRENT' GROUP BY registrant_cik) c), '[]'::jsonb),
-  'rows', COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.ord) FROM (
-    SELECT row_number() OVER (ORDER BY maturity_year NULLS LAST, maturity_month, maturity_day NULLS LAST, borrower_text, line_id) AS ord,
-           line_id::text AS id, borrower_text, registrant_name, registrant_cik, instrument_raw, section_raw,
-           maturity_year, maturity_month, maturity_day, maturity_change, prior_maturity_raw,
-           principal_state, principal_amount::text AS principal_amount, principal_currency,
-           spread_state, trim_scale(spread_rate * 100)::text AS spread_percent,
-           pik_state, trim_scale(pik_rate * 100)::text AS pik_percent, pik_change,
-           report_date::text AS report_date, source_fact_id, document_url
-    FROM hits ORDER BY ord LIMIT ${LOANS_PAGE_SIZE} OFFSET ${offset}) r), '[]'::jsonb)
+  'groups', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+      'borrower', s.name, 'lenders', s.lenders, 'lender', s.lender, 'missing', s.missing, 'pik', s.pik, 'changed', s.changed,
+      'totals', COALESCE(t.totals, '[]'::jsonb), 'loans', l.loans) ORDER BY s.ord)
+    FROM shown s JOIN loan l ON l.k = s.k LEFT JOIN total t ON t.k = s.k), '[]'::jsonb)
 );
 RESET ROLE;
 `;
@@ -81,8 +106,35 @@ function rowFrom(row: Json): LoanRow | null {
   };
 }
 
-export type LoanList = { rows: LoanRow[]; coverage: LoanCoverage[]; total: number; borrowers: number; error: string | null };
-const FAILED: LoanList = { rows: [], coverage: [], total: 0, borrowers: 0, error: LOANS_READ_ERROR };
+function groupFrom(group: Json): LoanGroup | null {
+  const borrower = text(group.borrower);
+  const lenders = whole(group.lenders);
+  const missing = whole(group.missing);
+  if (borrower == null || lenders == null || missing == null || !Array.isArray(group.loans) || !Array.isArray(group.totals)) return null;
+  const loans: LoanRow[] = [];
+  for (const item of group.loans) {
+    const loan = rowFrom(item as Json);
+    if (loan == null) return null;
+    loans.push(loan);
+  }
+  if (loans.length === 0) return null;
+  const last = loans[loans.length - 1].maturity;
+  return {
+    id: loans[0].id,
+    borrower,
+    maturity: loans[0].maturity,
+    lastMaturity: last === loans[0].maturity ? null : last,
+    lender: lenders === 1 ? (text(group.lender) ?? "Unknown") : `${lenders} BDCs`,
+    totals: missing > 0 ? ["Unknown"] : (group.totals as Json[]).map((item) => amountText("REPORTED", text(item.amount), text(item.currency))),
+    totalNote: missing > 0 ? `No single amount on ${missing} of ${loans.length} loans` : null,
+    pik: group.pik === true,
+    changed: group.changed === true,
+    loans,
+  };
+}
+
+export type LoanList = { groups: LoanGroup[]; coverage: LoanCoverage[]; total: number; borrowers: number; error: string | null };
+const FAILED: LoanList = { groups: [], coverage: [], total: 0, borrowers: 0, error: LOANS_READ_ERROR };
 
 export async function loadLoanMaturities(filters: LoanFilters, page: number): Promise<LoanList> {
   await requireAuthenticatedUser();
@@ -92,9 +144,9 @@ export async function loadLoanMaturities(filters: LoanFilters, page: number): Pr
     const body = JSON.parse(executed.text) as Json;
     const total = whole(body.total);
     const borrowers = whole(body.borrowers);
-    if (total == null || borrowers == null || !Array.isArray(body.rows) || !Array.isArray(body.coverage)) return FAILED;
-    const rows = body.rows.map((row) => rowFrom(row as Json));
-    if (rows.some((row) => row == null)) return FAILED;
+    if (total == null || borrowers == null || !Array.isArray(body.groups) || !Array.isArray(body.coverage)) return FAILED;
+    const groups = body.groups.map((group) => groupFrom(group as Json));
+    if (groups.some((group) => group == null)) return FAILED;
     const coverage = (body.coverage as Json[]).map((item) => ({
       cik: text(item.cik) ?? "",
       name: text(item.name) ?? text(item.cik) ?? "Unknown",
@@ -103,7 +155,7 @@ export async function loadLoanMaturities(filters: LoanFilters, page: number): Pr
       lines: String(item.lines),
       withMaturity: String(item.with_maturity),
     }));
-    return { rows: rows as LoanRow[], coverage, total, borrowers, error: null };
+    return { groups: groups as LoanGroup[], coverage, total, borrowers, error: null };
   } catch {
     return FAILED;
   }

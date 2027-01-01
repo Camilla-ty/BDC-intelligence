@@ -1,115 +1,73 @@
 import Link from "next/link";
-import { StateText } from "@/components/StateText";
+import { LoanFilterBar } from "@/components/LoanFilterBar";
+import { LoanGroupTable } from "@/components/LoanGroupTable";
 import {
-  LOAN_VIEWS, LOAN_YEARS, LOANS_CHANGED_NOTE, LOANS_EMPTY, LOANS_GONE_NOTE, LOANS_NOTE, loansHref, type LoanFilters,
+  countText, LOANS_CHANGED_NOTE, LOANS_EMPTY, LOANS_GONE_NOTE, LOANS_NOTE, LOANS_PAGE_SIZE, LOANS_TOTAL_NOTE, loansHref, pageNumbers,
+  type LoanFilters,
 } from "@/lib/loan-maturities";
 import type { LoanList } from "@/server/load-loan-maturities";
 
-const FIELD = "rounded-md border border-line bg-white px-2 py-1.5 text-sm";
-const LABEL = "flex flex-col gap-1 text-xs font-semibold text-muted";
-const HEAD = "py-1.5 pr-3 font-semibold";
-const CELL = "py-1.5 pr-3";
+type PageWindow = { page: number; start: number; end: number; pastEnd: boolean; hasPrevious: boolean; hasNext: boolean };
 
-export function LoanMaturities({
-  list, filters, window,
-}: {
-  list: LoanList;
-  filters: LoanFilters;
-  window: { page: number; pastEnd: boolean; hasPrevious: boolean; hasNext: boolean };
+const STEP = "rounded-md border border-line px-2.5 py-1";
+
+function Pager({ label, filters, window, borrowers, loans }: {
+  label: string; filters: LoanFilters; window: PageWindow; borrowers: number; loans: number;
 }) {
+  const pages = Math.ceil(borrowers / LOANS_PAGE_SIZE);
+  return (
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm">
+      <p>
+        <span className="font-semibold text-navy">
+          Showing {window.start + 1}–{window.end} of {countText(borrowers, "borrower", "borrowers")}
+        </span>
+        <span className="text-muted"> · {countText(loans, "loan", "loans")} in total</span>
+      </p>
+      {pages > 1 ? (
+        <nav aria-label={label} className="flex flex-wrap items-center gap-1">
+          {window.hasPrevious
+            ? <Link href={loansHref(filters, window.page - 1)} className={`${STEP} bg-white text-accent`}>‹ Previous</Link>
+            : <span aria-disabled="true" className={`${STEP} text-muted opacity-50`}>‹ Previous</span>}
+          {pageNumbers(window.page, pages).map((n, index) => {
+            if (n == null) return <span key={`gap-${index}`} className="px-1 text-muted">…</span>;
+            return n === window.page
+              ? <span key={n} aria-current="page" className={`${STEP} border-navy bg-navy font-semibold text-white`}>{n}</span>
+              : <Link key={n} href={loansHref(filters, n)} aria-label={`Page ${n}`} className={`${STEP} bg-white text-accent`}>{n}</Link>;
+          })}
+          {window.hasNext
+            ? <Link href={loansHref(filters, window.page + 1)} className={`${STEP} bg-white text-accent`}>Next ›</Link>
+            : <span aria-disabled="true" className={`${STEP} text-muted opacity-50`}>Next ›</span>}
+        </nav>
+      ) : null}
+    </div>
+  );
+}
+
+export function LoanMaturities({ list, filters, window }: { list: LoanList; filters: LoanFilters; window: PageWindow }) {
+  const pager = { filters, window, borrowers: list.borrowers, loans: list.total };
   return (
     <section>
       <h1 className="text-lg font-semibold text-navy">Maturing loans</h1>
       <p className="mt-1 max-w-3xl text-sm text-muted">{LOANS_NOTE}</p>
-      <form action="/loans" method="get" role="search" className="mt-4 flex flex-wrap items-end gap-2">
-        <label className={LABEL}>Show
-          <select name="view" defaultValue={filters.view} className={FIELD}>
-            {LOAN_VIEWS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
-        </label>
-        <label className={LABEL}>Maturity
-          <select name="years" defaultValue={filters.years} className={FIELD}>
-            {LOAN_YEARS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
-        </label>
-        <label className={LABEL}>Lender
-          <select name="bdc" defaultValue={filters.cik} className={FIELD}>
-            <option value="">All loaded BDCs</option>
-            {list.coverage.map((bdc) => <option key={bdc.cik} value={bdc.cik}>{bdc.name}</option>)}
-          </select>
-        </label>
-        <label className={LABEL}>Borrower
-          <input name="q" defaultValue={filters.search} maxLength={200} className={FIELD} />
-        </label>
-        <label className="flex items-center gap-2 py-1.5 text-sm">
-          <input type="checkbox" name="pik" value="1" defaultChecked={filters.pik} /> PIK reported
-        </label>
-        <button type="submit" className="rounded-md bg-navy px-3 py-1.5 text-sm font-semibold text-white">Apply</button>
-      </form>
+      <LoanFilterBar filters={filters} lenders={list.coverage.map(({ cik, name }) => ({ cik, name }))} />
       {filters.view === "gone" ? <p className="mt-3 max-w-3xl text-sm">{LOANS_GONE_NOTE}</p> : null}
       {filters.view === "changed" ? <p className="mt-3 max-w-3xl text-sm">{LOANS_CHANGED_NOTE}</p> : null}
       {list.error ? <p className="mt-6 text-sm">{list.error}</p> : null}
-      {!list.error ? (
-        <p className="mt-4 text-sm font-semibold text-navy">
-          {list.total} loan lines · {list.borrowers} borrower names
-        </p>
-      ) : null}
-      {!list.error && list.total === 0 ? <p className="mt-3 text-sm">{LOANS_EMPTY}</p> : null}
+      {!list.error && list.total === 0 ? <p className="mt-4 text-sm">{LOANS_EMPTY}</p> : null}
       {window.pastEnd ? (
-        <p className="mt-3 text-sm">This page is past the last loan. <Link href={loansHref(filters, 1)} className="text-accent">First page</Link></p>
+        <p className="mt-4 text-sm">This page is past the last borrower. <Link href={loansHref(filters, 1)} className="text-accent">First page</Link></p>
       ) : null}
-      {list.rows.length > 0 ? (
-        <div className="mt-2 overflow-x-auto">
-          <table className="record-table w-full border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-line text-left text-xs text-muted">
-                <th scope="col" className={HEAD}>Maturity</th>
-                <th scope="col" className={HEAD}>Borrower</th>
-                <th scope="col" className={HEAD}>Lender</th>
-                <th scope="col" className={HEAD}>Loan</th>
-                <th scope="col" className={`${HEAD} text-right`}>Principal</th>
-                <th scope="col" className={`${HEAD} text-right`}>Spread</th>
-                <th scope="col" className={HEAD}>PIK</th>
-                <th scope="col" className="py-1.5 font-semibold">Source</th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.rows.map((row) => (
-                <tr key={row.id} className="border-b border-line align-top">
-                  <td data-label="Maturity" className={`${CELL} whitespace-nowrap`}>
-                    <StateText text={row.maturity} />
-                    {row.maturityNote ? <span className="block whitespace-normal text-xs text-muted">{row.maturityNote}</span> : null}
-                  </td>
-                  <td data-label="Borrower" className={`${CELL} font-semibold`}>{row.borrower}</td>
-                  <td data-label="Lender" className={CELL}>{row.lender}</td>
-                  <td data-label="Loan" className={CELL}><StateText text={row.loan} /></td>
-                  <td data-label="Principal" className={`${CELL} whitespace-nowrap text-right tabular-nums`}><StateText text={row.principal} /></td>
-                  <td data-label="Spread" className={`${CELL} text-right tabular-nums`}><StateText text={row.spread} /></td>
-                  <td data-label="PIK" className={`${CELL} whitespace-nowrap tabular-nums`}>
-                    {row.pik}
-                    {row.pikNote ? <span className="block text-xs text-muted">{row.pikNote}</span> : null}
-                  </td>
-                  <td data-label="Source" className="py-1.5 whitespace-nowrap">
-                    {row.sourceUrl ? (
-                      <a href={row.sourceUrl} target="_blank" rel="noreferrer" className="text-accent">{row.reportDate}</a>
-                    ) : <StateText text="Unavailable" />}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
-      {window.hasPrevious || window.hasNext ? (
-        <p className="mt-3 text-sm">
-          {window.hasPrevious ? <Link href={loansHref(filters, window.page - 1)} className="text-accent">Previous</Link> : <span className="text-muted">Previous</span>}
-          {" · "}Page {window.page}{" · "}
-          {window.hasNext ? <Link href={loansHref(filters, window.page + 1)} className="text-accent">Next</Link> : <span className="text-muted">Next</span>}
-        </p>
+      {list.groups.length > 0 ? (
+        <>
+          <Pager label="Pages, top" {...pager} />
+          <LoanGroupTable groups={list.groups} />
+          <Pager label="Pages, bottom" {...pager} />
+        </>
       ) : null}
       {list.coverage.length > 0 ? (
         <div className="mt-6 text-xs text-muted">
-          <p className="font-semibold">Coverage</p>
+          <p>{LOANS_TOTAL_NOTE}</p>
+          <p className="mt-2 font-semibold">Coverage</p>
           {list.coverage.map((bdc) => (
             <p key={bdc.cik}>
               {bdc.name}: filing for {bdc.reportDate}, compared with {bdc.comparedDate}. Maturity read on {bdc.withMaturity} of {bdc.lines} loan lines.
