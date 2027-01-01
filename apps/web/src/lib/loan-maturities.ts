@@ -8,7 +8,7 @@ export const LOANS_EMPTY = "No loan line matches these filters. A missing loan i
 export const LOANS_NOTE =
   "Dates and amounts are as printed in each BDC's latest loaded filing. Loans are grouped by printed borrower name, which is not a verified legal entity.";
 export const LOANS_TOTAL_NOTE =
-  "Borrower rows summarize the loans matching your filters. Total principal is calculated here, and is Unknown when any of those loans has no single reported amount. Spread and PIK show the lowest and highest reported rate.";
+  "Borrower rows summarize the loans matching your filters. Total principal is calculated here, and is Unknown when any of those loans has no single reported amount. Spread and PIK show the lowest and highest reported rate. Spread is Not reported when the filing tags none, as on fixed-rate and some non-accrual loans. See filing means the loan has PIK but no separate spread is tagged.";
 export const LOANS_GONE_NOTE =
   "These lines were in the earlier filing but not the latest one. The loan may have been repaid, refinanced, sold, or renamed. Check before acting.";
 export const LOANS_CHANGED_NOTE =
@@ -111,6 +111,11 @@ export function percentText(state: string, percent: string | null, absent: strin
   return state === "REPORTED" && percent != null ? `${percent}%` : absent;
 }
 
+// Some filers tag a floating spread as PIK when all of it is paid in kind, so "Not reported" would be wrong there.
+export function spreadText(state: string, percent: string | null, pikState: string): string {
+  return percentText(state, percent, pikState === "NOT_TAGGED" ? "Not reported" : "See filing");
+}
+
 const PERCENT = /^-?\d+(\.\d+)?%$/;
 
 /** Lowest and highest printed rate. Null when no loan has a single reported rate. */
@@ -123,7 +128,7 @@ function rateRange(rates: string[]): { text: string; count: number } | null {
 
 export function spreadSummary(rates: string[]): Summary {
   const range = rateRange(rates);
-  if (range == null) return { text: rates.every((rate) => rate === rates[0]) ? rates[0] : "Unknown", note: null };
+  if (range == null) return { text: rates.every((rate) => rate === rates[0]) ? rates[0] : "See filing", note: null };
   const missing = rates.length - range.count;
   return { text: range.text, note: missing > 0 ? `No single spread on ${missing} of ${rates.length} loans` : null };
 }

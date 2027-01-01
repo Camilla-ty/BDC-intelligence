@@ -17,8 +17,9 @@ function LenderText({ lender }: { lender: Lender }) {
     : <abbr title={lender.name} className="no-underline">{lender.label}</abbr>;
 }
 
-function PikText({ text }: { text: string }) {
-  return <span className={text === "Not reported" ? "text-muted" : "font-semibold"}>{text}</span>;
+function RateText({ text, strong = false }: { text: string; strong?: boolean }) {
+  const absent = text === "Not reported" || text === "See filing";
+  return <span className={absent ? "text-muted" : strong ? "font-semibold" : undefined}>{text}</span>;
 }
 
 function LoanLine({ loan }: { loan: LoanRow }) {
@@ -33,9 +34,9 @@ function LoanLine({ loan }: { loan: LoanRow }) {
         {loan.maturityNote ? <span className={NOTE}>{loan.maturityNote}</span> : null}
       </td>
       <td data-label="Principal" className={NUMBER}><StateText text={loan.principal} /></td>
-      <td data-label="Spread" className={NUMBER}><StateText text={loan.spread} /></td>
+      <td data-label="Spread" className={NUMBER}><RateText text={loan.spread} /></td>
       <td data-label="PIK" className={NUMBER}>
-        <PikText text={loan.pik} />
+        <RateText text={loan.pik} strong />
         {loan.pikNote ? <span className={NOTE}>{loan.pikNote}</span> : null}
       </td>
       <td data-label="Filing" className={NUMBER}>
@@ -99,11 +100,11 @@ export function LoanGroupTable({ groups }: { groups: LoanGroup[] }) {
                     {group.totalNote ? <span className={NOTE}>{group.totalNote}</span> : null}
                   </td>
                   <td data-label="Spread" className={NUMBER}>
-                    <StateText text={group.spread.text} />
+                    <RateText text={group.spread.text} />
                     {group.spread.note ? <span className={NOTE}>{group.spread.note}</span> : null}
                   </td>
                   <td data-label="PIK" className={NUMBER}>
-                    <PikText text={group.pik.text} />
+                    <RateText text={group.pik.text} strong />
                     {group.pik.note ? <span className={NOTE}>{group.pik.note}</span> : null}
                   </td>
                   <td data-label="Filing" className={NUMBER}>

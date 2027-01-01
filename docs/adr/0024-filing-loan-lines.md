@@ -31,6 +31,9 @@ them. The filing's schedule of investments is inline XBRL: each printed row carr
 - A borrower row also shows the lowest and highest reported spread and PIK rate, and says how many of
   its loans have none. A lender is shown by its SEC ticker when current sources agree on exactly one,
   otherwise by its full name.
+- A spread that is not tagged reads "Not reported", or "See filing" when the loan has PIK. In the June
+  and September 2026 filings, 143 of 162 untagged spreads are not printed either. The other 19 are OBDC
+  loans whose whole floating spread is paid in kind and tagged as PIK.
 - A line missing from the latest filing is shown as no longer listed, never as repaid.
 
 ## Consequences

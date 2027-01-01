@@ -7,7 +7,7 @@ vi.mock("@/server/sql-text", () => ({ executeSql: mocks.executeSql }));
 vi.mock("@/server/auth/access", () => ({ requireAuthenticatedUser: mocks.requireAuthenticatedUser }));
 
 import LoansPage from "@/app/loans/page";
-import { amountText, filingSummary, loanSourceUrl, LOANS_GONE_NOTE, LOANS_INVALID_FILTER, LOANS_READ_ERROR, maturityText, pageNumbers, parseLoanFilters, pikSummary, spreadSummary } from "@/lib/loan-maturities";
+import { amountText, filingSummary, loanSourceUrl, LOANS_GONE_NOTE, LOANS_INVALID_FILTER, LOANS_READ_ERROR, maturityText, pageNumbers, parseLoanFilters, pikSummary, spreadSummary, spreadText } from "@/lib/loan-maturities";
 import { loanListSql } from "@/server/load-loan-maturities";
 
 const URL_TEST = "https://www.sec.gov/Archives/edgar/data/9999999901/000000000099000001/test-only.htm";
@@ -41,7 +41,7 @@ describe("Maturing loans", () => {
     expect(screen.getByText("Date changed")).toBeTruthy();
     expect(screen.getByText("EUR 1,000")).toBeTruthy();
     // A closed row already carries the spread, PIK, and filing of its loan.
-    expect(screen.getByText("Unknown")).toBeTruthy();
+    expect(screen.getByText("See filing")).toBeTruthy();
     expect(screen.getByText("2%")).toBeTruthy();
     const filing = screen.getByRole("link", { name: "2099-09-30" });
     expect(filing.getAttribute("href")).toBe(`${URL_TEST}#f-1`);
@@ -58,7 +58,7 @@ describe("Maturing loans", () => {
     expect(loans.getByText("Apr 2028")).toBeTruthy();
     expect(loans.getByText("Was 04/2027 (later)")).toBeTruthy();
     expect(loans.getByText("First Lien Debt")).toBeTruthy();
-    expect(loans.getByText("Unknown")).toBeTruthy();
+    expect(loans.getByText("See filing")).toBeTruthy();
     expect(loans.getByText("New since last filing")).toBeTruthy();
     expect(loans.getByRole("link", { name: "2099-09-30" }).getAttribute("href")).toBe(`${URL_TEST}#f-1`);
     fireEvent.click(button);
@@ -135,8 +135,11 @@ describe("Maturing loans", () => {
 
   it("summarizes rates and filings without hiding a missing value", () => {
     expect(spreadSummary(["8.75%", "10%", "6.5%"])).toEqual({ text: "6.5% – 10%", note: null });
-    expect(spreadSummary(["8%", "8%", "Unknown"])).toEqual({ text: "8%", note: "No single spread on 1 of 3 loans" });
-    expect(spreadSummary(["Unknown", "Unknown"])).toEqual({ text: "Unknown", note: null });
+    expect(spreadSummary(["8%", "8%", "Not reported"])).toEqual({ text: "8%", note: "No single spread on 1 of 3 loans" });
+    expect(spreadSummary(["Not reported", "Not reported"])).toEqual({ text: "Not reported", note: null });
+    expect(spreadSummary(["Not reported", "See filing"])).toEqual({ text: "See filing", note: null });
+    expect(spreadText("NOT_TAGGED", null, "NOT_TAGGED")).toBe("Not reported");
+    expect(spreadText("NOT_TAGGED", null, "REPORTED")).toBe("See filing");
     expect(pikSummary(["Not reported", "11%"])).toEqual({ text: "11%", note: "On 1 of 2 loans" });
     expect(pikSummary(["Not reported"])).toEqual({ text: "Not reported", note: null });
     const loan = (url: string | null) => ({ reportDate: "2099-09-30", sourceUrl: url });
