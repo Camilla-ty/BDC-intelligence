@@ -191,10 +191,9 @@ describe("maturity wall", () => {
   it("names the maturity section from the maturity path", () => {
     render(<AppShell signedIn isAdmin={false}><p>Body</p></AppShell>);
     expect(screen.getByText("Maturity wall")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Portfolios" })).toHaveAttribute("href", "/portfolios");
-    expect(screen.getByRole("link", { name: "Maturity" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("link", { name: "Coverage" })).toHaveAttribute("href", "/market");
+    expect(screen.getByRole("link", { name: "Maturing loans" })).toHaveAttribute("href", "/loans");
     expect(screen.getByRole("link", { name: "Account" })).toHaveAttribute("href", "/account");
+    expect(screen.queryByRole("link", { name: "Maturity" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Review" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /refinancing/i })).not.toBeInTheDocument();
   });

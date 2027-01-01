@@ -136,10 +136,9 @@ describe("market coverage inventory", () => {
   it("names the coverage section and rejects an amount field", () => {
     render(<AppShell signedIn isAdmin={false}><p>Body</p></AppShell>);
     expect(screen.getByText("Market coverage")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Borrowers" })).toHaveAttribute("href", "/borrowers");
-    expect(screen.getByRole("link", { name: "Coverage" })).toHaveAttribute("href", "/market");
-    expect(screen.getByRole("link", { name: "Coverage" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Maturing loans" })).toHaveAttribute("href", "/loans");
     expect(screen.getByRole("link", { name: "Account" })).toHaveAttribute("href", "/account");
+    expect(screen.queryByRole("link", { name: "Coverage" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Review" })).not.toBeInTheDocument();
     expect(() => listDateRegistrants([dateRow({ fair_value_raw: "1" } as Partial<DateRegistrantRow>)], "2099-12-31"))
       .toThrow(/not displayable/);

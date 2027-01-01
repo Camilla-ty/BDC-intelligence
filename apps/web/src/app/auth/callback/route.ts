@@ -1,12 +1,12 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { LOGIN_PATH, SIGNED_IN_PATH } from "@/lib/auth-input";
+import { LANDING_PATH, LOGIN_PATH } from "@/lib/auth-input";
 import { applicationOrigin, authCookieOptions, supabaseAuthConfig } from "@/server/auth/config";
 
-// OAuth return: exchange the authorization code for a session, then go to /account.
+// OAuth return: exchange the authorization code for a session, then go to the landing page.
 // Failures go to /login. Provider error details are never shown. No user-controlled next path.
 
-function safeRedirect(request: NextRequest, path: typeof LOGIN_PATH | typeof SIGNED_IN_PATH): NextResponse {
+function safeRedirect(request: NextRequest, path: typeof LOGIN_PATH | typeof LANDING_PATH): NextResponse {
   const origin = applicationOrigin();
   const target = origin != null ? `${origin}${path}` : new URL(path, request.url).toString();
   const response = NextResponse.redirect(target);
@@ -29,7 +29,7 @@ export async function GET(request: NextRequest) {
   const config = supabaseAuthConfig();
   if (config == null) return safeRedirect(request, LOGIN_PATH);
 
-  const response = safeRedirect(request, SIGNED_IN_PATH);
+  const response = safeRedirect(request, LANDING_PATH);
   const supabase = createServerClient(config.url, config.publishableKey, {
     cookieOptions: authCookieOptions(),
     cookies: {

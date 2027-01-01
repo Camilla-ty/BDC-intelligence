@@ -1,12 +1,12 @@
 import { redirect } from "next/navigation";
 import { LoginForm } from "@/components/LoginForm";
-import { SIGNED_IN_PATH } from "@/lib/auth-input";
+import { LANDING_PATH } from "@/lib/auth-input";
 import { getCurrentUser } from "@/server/auth/current-user";
 
 export const dynamic = "force-dynamic";
 
 export default async function LoginPage() {
-  if (await getCurrentUser()) redirect(SIGNED_IN_PATH);
+  if (await getCurrentUser()) redirect(LANDING_PATH);
   return (
     <section>
       <h1 className="text-xl font-extrabold">Sign in</h1>

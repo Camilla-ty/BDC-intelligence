@@ -9,7 +9,7 @@ import {
 } from "@/lib/portfolio-changes";
 import { registrantName } from "@/lib/portfolio-holdings";
 import { UNOBSERVED_REGISTRANT } from "@/lib/states";
-import { requireAuthenticatedUser } from "@/server/auth/access";
+import { requireAdmin } from "@/server/auth/access";
 import { loadPortfolioDetail, loadPortfolioPeriodChanges } from "@/server/load-portfolios";
 
 export const dynamic = "force-dynamic";
@@ -23,7 +23,7 @@ export default async function PortfolioChangesPage({
   params: Promise<{ cik: string }>;
   searchParams: Promise<{ earlier?: string; later?: string }>;
 }) {
-  await requireAuthenticatedUser();
+  await requireAdmin();
   const { cik } = await params;
   const query = await searchParams;
   if (!/^[0-9]{10}$/.test(cik)) {

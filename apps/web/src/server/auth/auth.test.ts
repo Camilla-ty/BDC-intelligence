@@ -136,7 +136,7 @@ describe("verifyOtp", () => {
       return { data: { session: { access_token: "TEST" }, user: { id: "TEST" } }, error: null };
     });
     const path = await redirectPath(verifyOtp("User@Example.test", "123 456"));
-    expect(path).toBe("/account");
+    expect(path).toBe("/loans");
     expect(mocks.auth.verifyOtp).toHaveBeenCalledWith({ email: "user@example.test", token: "123456", type: "email" });
     expect(mocks.cookieStore.set).toHaveBeenCalledWith("sb-test-auth-token", "TEST_SESSION_VALUE", { path: "/", sameSite: "lax" });
   });
@@ -169,9 +169,9 @@ describe("verifyOtp", () => {
   it("ignores any caller-supplied redirect target", async () => {
     mocks.auth.verifyOtp.mockResolvedValue({ data: { session: { access_token: "TEST" } }, error: null });
     const loose = verifyOtp as unknown as (...args: unknown[]) => Promise<unknown>;
-    expect(await redirectPath(loose("user@example.test", "123456", "https://attacker.example.test/next"))).toBe("/account");
-    expect(await redirectPath(loose("user@example.test", "123456", "//attacker.example.test"))).toBe("/account");
-    expect(mocks.redirect.mock.calls.every(([path]) => path === "/account")).toBe(true);
+    expect(await redirectPath(loose("user@example.test", "123456", "https://attacker.example.test/next"))).toBe("/loans");
+    expect(await redirectPath(loose("user@example.test", "123456", "//attacker.example.test"))).toBe("/loans");
+    expect(mocks.redirect.mock.calls.every(([path]) => path === "/loans")).toBe(true);
   });
 });
 
@@ -226,7 +226,7 @@ describe("signInWithMicrosoft", () => {
 });
 
 describe("oauth callback", () => {
-  it("exchanges a valid code, sets session cookies, and redirects to /account", async () => {
+  it("exchanges a valid code, sets session cookies, and redirects to /loans", async () => {
     mocks.auth.exchangeCodeForSession.mockImplementation(async () => {
       lastClientOptions().cookies.setAll(
         [{ name: "sb-test-auth-token", value: "TEST_OAUTH_SESSION", options: { path: "/", sameSite: "lax" } }],
@@ -237,7 +237,7 @@ describe("oauth callback", () => {
     const response = await oauthCallback(new NextRequest("https://app.example.test/auth/callback?code=TEST_AUTH_CODE"));
     expect(mocks.auth.exchangeCodeForSession).toHaveBeenCalledWith("TEST_AUTH_CODE");
     expect(response.status).toBe(307);
-    expect(response.headers.get("location")).toBe("https://app.example.test/account");
+    expect(response.headers.get("location")).toBe("https://app.example.test/loans");
     expect(response.cookies.get("sb-test-auth-token")?.value).toBe("TEST_OAUTH_SESSION");
     expect(response.headers.get("Cache-Control")).toMatch(/no-store/);
   });
@@ -274,7 +274,7 @@ describe("oauth callback", () => {
     const response = await oauthCallback(
       new NextRequest("https://app.example.test/auth/callback?code=TEST_AUTH_CODE&next=https://attacker.example.test"),
     );
-    expect(response.headers.get("location")).toBe("https://app.example.test/account");
+    expect(response.headers.get("location")).toBe("https://app.example.test/loans");
     expect(response.headers.get("location")).not.toMatch(/attacker/);
   });
 });

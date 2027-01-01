@@ -23,20 +23,32 @@ const imports = (text: string) => [...text.matchAll(/from\s+["']([^"']+)["']/g)]
 describe("authentication boundaries", () => {
   it("requires authentication on research routes and keeps login and OAuth callback public", () => {
     const pages = files.filter(({ file }) => file.startsWith("app/") && file.endsWith("page.tsx"));
-    const researchPages = pages.filter(
+    const loanPages = pages.filter(({ file }) => file.startsWith("app/loans/"));
+    expect(loanPages.some(({ file }) => file === "app/loans/page.tsx")).toBe(true);
+    for (const { file, text } of loanPages) {
+      expect(text, file).toMatch(/requireAuthenticatedUser\s*\(/);
+      expect(text, file).not.toMatch(/requireAdmin\s*\(/);
+      expect(imports(text), file).toContain("@/server/auth/access");
+    }
+    const legacyPages = pages.filter(
       ({ file }) =>
         file.startsWith("app/borrowers/") ||
         file.startsWith("app/portfolios/") ||
         file.startsWith("app/maturity/") ||
         file.startsWith("app/market/"),
     );
-    expect(researchPages.length).toBeGreaterThanOrEqual(14);
-    expect(researchPages.some(({ file }) => file === "app/portfolios/[cik]/holdings/page.tsx")).toBe(true);
-    expect(researchPages.some(({ file }) => file === "app/portfolios/[cik]/changes/page.tsx")).toBe(true);
-    for (const { file, text } of researchPages) {
-      expect(text, file).toMatch(/requireAuthenticatedUser\s*\(/);
+    expect(legacyPages.length).toBeGreaterThanOrEqual(14);
+    expect(legacyPages.some(({ file }) => file === "app/portfolios/[cik]/holdings/page.tsx")).toBe(true);
+    expect(legacyPages.some(({ file }) => file === "app/portfolios/[cik]/changes/page.tsx")).toBe(true);
+    for (const { file, text } of legacyPages) {
+      expect(text, file).toMatch(/requireAdmin\s*\(/);
+      expect(text, file).not.toMatch(/requireAuthenticatedUser\s*\(/);
       expect(imports(text), file).toContain("@/server/auth/access");
     }
+    const home = files.find(({ file }) => file === "app/page.tsx");
+    expect(home?.text).toMatch(/requireAuthenticatedUser\s*\(/);
+    expect(home?.text).toMatch(/LANDING_PATH/);
+    expect(home?.text).not.toMatch(/\/borrowers/);
     const login = files.find(({ file }) => file === "app/login/page.tsx");
     expect(login?.text).not.toMatch(/requireAuthenticatedUser|requireAdmin/);
     const callback = files.find(({ file }) => file === "app/auth/callback/route.ts");
@@ -96,14 +108,16 @@ describe("authentication boundaries", () => {
   it("redirects only to fixed destinations after sign-in, OAuth start, and sign-out", () => {
     const actions = files.find(({ file }) => file === "server/auth/actions.ts");
     const targets = [...(actions?.text ?? "").matchAll(/redirect\(([^)]*)\)/g)].map((match) => match[1]);
-    expect(targets).toEqual(["SIGNED_IN_PATH", "url", "LOGIN_PATH"]);
+    expect(targets).toEqual(["LANDING_PATH", "url", "LOGIN_PATH"]);
+    expect(actions?.text).not.toMatch(/\/borrowers/);
     expect(actions?.text).not.toMatch(/searchParams|emailRedirectTo|returnTo/);
     expect(actions?.text).toMatch(/redirectTo:\s*callbackUrl/);
     expect(actions?.text).toMatch(/oauthCallbackUrl\s*\(/);
     expect(actions?.text.match(/redirectTo:\s*\S+/g)).toEqual(["redirectTo: callbackUrl,"]);
     const callback = files.find(({ file }) => file === "app/auth/callback/route.ts");
     expect(callback?.text).toMatch(/exchangeCodeForSession/);
-    expect(callback?.text).toMatch(/SIGNED_IN_PATH/);
+    expect(callback?.text).toMatch(/LANDING_PATH/);
+    expect(callback?.text).not.toMatch(/\/borrowers/);
     expect(callback?.text).toMatch(/LOGIN_PATH/);
     expect(callback?.text).not.toMatch(/searchParams\.get\(\s*["']next["']|returnTo|redirectTo/);
   });

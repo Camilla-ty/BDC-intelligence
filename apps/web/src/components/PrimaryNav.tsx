@@ -9,10 +9,7 @@ type NavItem = { href: string; label: string };
 function navItems(signedIn: boolean, isAdmin: boolean): NavItem[] {
   if (!signedIn) return [{ href: LOGIN_PATH, label: "Login" }];
   const items: NavItem[] = [
-    { href: "/borrowers", label: "Borrowers" },
-    { href: "/portfolios", label: "Portfolios" },
-    { href: "/maturity", label: "Maturity" },
-    { href: "/market", label: "Coverage" },
+    { href: "/loans", label: "Maturing loans" },
     { href: SIGNED_IN_PATH, label: "Account" },
   ];
   if (isAdmin) items.push({ href: "/admin", label: "Admin" });

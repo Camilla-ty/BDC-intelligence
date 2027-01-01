@@ -6,7 +6,7 @@ import {
   parseBorrowerListSort,
   parseComparisonAvailabilityFilter,
 } from "@/lib/borrowers";
-import { requireAuthenticatedUser } from "@/server/auth/access";
+import { requireAdmin } from "@/server/auth/access";
 import {
   loadBorrowerComparisonAvailability,
   loadBorrowerObservations,
@@ -19,7 +19,7 @@ export default async function BorrowersPage({
 }: {
   searchParams: Promise<{ q?: string; comparisons?: string; sort?: string }>;
 }) {
-  await requireAuthenticatedUser();
+  await requireAdmin();
   const params = await searchParams;
   const query = typeof params.q === "string" ? params.q : "";
   const comparisonFilter = parseComparisonAvailabilityFilter(params.comparisons);

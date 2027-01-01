@@ -10,7 +10,9 @@ export function SectionHeading() {
       ? "Maturity wall"
       : path.startsWith("/market")
         ? "Market coverage"
-        : path === "/login" || path === "/account"
+        : path.startsWith("/loans")
+          ? "Maturing loans"
+          : path === "/login" || path === "/account"
           ? "Account"
           : "Find Borrowers";
   return <p className="text-xs uppercase tracking-wider text-muted">{label}</p>;

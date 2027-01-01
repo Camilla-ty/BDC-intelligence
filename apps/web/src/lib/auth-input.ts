@@ -1,5 +1,6 @@
 export const LOGIN_PATH = "/login";
 export const SIGNED_IN_PATH = "/account";
+export const LANDING_PATH = "/loans";
 export const AUTH_CALLBACK_PATH = "/auth/callback";
 
 export const CODE_SENT_MESSAGE = "If the address can receive email, a sign-in code is on its way. Enter it below.";
