@@ -1,16 +1,34 @@
 "use client";
 
-import { Fragment, useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { StateText } from "@/components/StateText";
-import { ALL_IN_NOTE } from "@/lib/loan-maturities";
+import { ALL_IN_NOTE, maturityRange } from "@/lib/loan-maturities";
 import type { Lender, LoanGroup, LoanRow } from "@/lib/loan-maturities";
 
 // Borrower rows and loan rows share these columns, so every value lines up whichever borrowers are open.
-const WIDTHS = ["w-[24%]", "w-[5%]", "w-[7%]", "w-[14%]", "w-[13%]", "w-[10%]", "w-[10%]", "w-[9%]", "w-[8%]"];
+const WIDTHS = ["w-[25.5%]", "w-[4.5%]", "w-[9%]", "w-[14%]", "w-[12%]", "w-[9.5%]", "w-[9.5%]", "w-[8%]", "w-[8%]"];
 const CELL = "px-2 py-1.5";
 const NUMBER = `${CELL} whitespace-nowrap md:text-right tabular-nums`;
 const NOTE = "block whitespace-normal text-xs font-normal text-muted";
 const BADGE = "inline-block whitespace-nowrap rounded border border-line bg-white px-1.5 text-xs leading-[18px] text-foreground";
+
+/** A closed row keeps one line: its note becomes a marker outside the number, so figures stay aligned. */
+function Noted({ note, open, children }: { note: string | null; open: boolean; children: ReactNode }) {
+  return (
+    <>
+      <span className="relative inline-block" title={note ?? undefined}>
+        {children}
+        {note && !open ? (
+          <>
+            <span aria-hidden="true" className="absolute left-full top-0 font-normal leading-none text-muted">*</span>
+            {" "}<span className="sr-only">{note}</span>
+          </>
+        ) : null}
+      </span>
+      {note && open ? <span className={NOTE}>{note}</span> : null}
+    </>
+  );
+}
 
 function LenderText({ lender }: { lender: Lender }) {
   return lender.label === lender.name
@@ -79,8 +97,8 @@ export function LoanGroupTable({ groups }: { groups: LoanGroup[] }) {
             <th scope="col" className={NUMBER}>Loans</th>
             <th scope="col" className={CELL}>Lender</th>
             <th scope="col" className={CELL}>Maturity</th>
-            <th scope="col" className={NUMBER}>Principal<span className={NOTE}>Borrower totals calculated</span></th>
-            <th scope="col" className={NUMBER}>Value<span className={NOTE}>% of principal, calculated</span></th>
+            <th scope="col" className={NUMBER}>Principal<span className={NOTE}>Totals calculated</span></th>
+            <th scope="col" title="Fair value as a percentage of principal, calculated" className={NUMBER}>Value %<span className={NOTE}>Calculated</span></th>
             <th scope="col" className={NUMBER}>Spread</th>
             <th scope="col" className={NUMBER}>PIK</th>
             <th scope="col" className={NUMBER}>Filing</th>
@@ -96,9 +114,9 @@ export function LoanGroupTable({ groups }: { groups: LoanGroup[] }) {
                 <tr onClick={() => toggle(group.id)} className={`cursor-pointer border-b border-line align-top hover:bg-white ${open ? "bg-white" : ""}`}>
                   <td data-label="Borrower" className={CELL}>
                     <span className="flex items-start justify-between gap-2">
-                      <button type="button" aria-expanded={open} aria-controls={open ? panel : undefined} className="flex gap-2 text-left font-semibold">
+                      <button type="button" aria-expanded={open} aria-controls={open ? panel : undefined} className="flex min-w-0 gap-2 text-left font-semibold">
                         <span aria-hidden="true" className="w-3 shrink-0 text-muted">{open ? "▾" : "▸"}</span>
-                        {group.borrower}
+                        <span title={open ? undefined : group.borrower} className={open ? "min-w-0" : "min-w-0 md:truncate"}>{group.borrower}</span>
                       </button>
                       {group.nonAccrual > 0 ? (
                         <span className={ALERT}>Non-accrual{group.nonAccrual < group.loans.length ? ` ${group.nonAccrual} of ${group.loans.length}` : ""}</span>
@@ -110,27 +128,32 @@ export function LoanGroupTable({ groups }: { groups: LoanGroup[] }) {
                     {group.lenders.map((lender, index) => <Fragment key={lender.name}>{index > 0 ? ", " : ""}<LenderText lender={lender} /></Fragment>)}
                   </td>
                   <td data-label="Maturity" className={CELL}>
-                    <StateText text={group.lastMaturity ? `${group.maturity} – ${group.lastMaturity}` : group.maturity} />
-                    {group.changed ? <span className="block"><span className={BADGE}>Date changed</span></span> : null}
+                    <span className="flex flex-wrap items-start gap-x-2">
+                      <span title={group.lastMaturity && !open ? `${group.maturity} – ${group.lastMaturity}` : undefined}>
+                        <StateText text={open && group.lastMaturity ? `${group.maturity} – ${group.lastMaturity}` : maturityRange(group.maturity, group.lastMaturity)} />
+                      </span>
+                      {group.changed ? <span className={BADGE}>Date changed</span> : null}
+                    </span>
                   </td>
                   <td data-label="Total principal (calculated)" className={`${NUMBER} font-semibold`}>
-                    {group.totals.map((total) => <span key={total} className="block"><StateText text={total} /></span>)}
-                    {group.totalNote ? <span className={NOTE}>{group.totalNote}</span> : null}
+                    <Noted note={group.totalNote} open={open}>
+                      {/* One line per currency. An unknown currency may wrap instead of covering the next column. */}
+                      {group.totals.map((total) => (
+                        <span key={total} className={total.startsWith("Currency unknown") ? "block whitespace-normal" : "block"}><StateText text={total} /></span>
+                      ))}
+                    </Noted>
                   </td>
                   <td data-label="Value" className={`${NUMBER} font-semibold`}><RateText text={group.value} /></td>
                   <td data-label="Spread" className={NUMBER}>
-                    <RateText text={group.spread.text} />
-                    {group.spread.note ? <span className={NOTE}>{group.spread.note}</span> : null}
+                    <Noted note={group.spread.note} open={open}><RateText text={group.spread.text} /></Noted>
                   </td>
                   <td data-label="PIK" className={NUMBER}>
-                    <RateText text={group.pik.text} strong />
-                    {group.pik.note ? <span className={NOTE}>{group.pik.note}</span> : null}
+                    <Noted note={group.pik.note} open={open}><RateText text={group.pik.text} strong /></Noted>
                   </td>
                   <td data-label="Filing" className={NUMBER}>
-                    {group.filing.url ? (
+                    <Noted note={group.filing.note} open={open}>{group.filing.url ? (
                       <a href={group.filing.url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} className="text-accent">{group.filing.text}</a>
-                    ) : <StateText text={group.filing.text} />}
-                    {group.filing.note ? <span className={NOTE}>{group.filing.note}</span> : null}
+                    ) : <StateText text={group.filing.text} />}</Noted>
                   </td>
                 </tr>
               </tbody>
