@@ -17,7 +17,7 @@ const read = (contexts, rows) => extractFilingLoanLines(doc(contexts, rows), PER
 test("reads the Maturity column by row context and never the acquisition date", () => {
   const [line] = read(
     [context("c-1", "TEST BORROWER A | First lien loan | Non-Affiliated"), context("c-2", "TEST BORROWER A | First lien loan | Non-Affiliated", "2098-12-31")],
-    [row("TEST BORROWER A (3)(4)", "01/2090", "04/2099", spread("f-1", "c-1", "5.25") + principal("f-2", "c-1", "1,000", "eur")),
+    [row("TEST BORROWER A (3)(4)", "01/2090", "04/2099", `${spread("f-1", "c-1", "5.25")}</td><td>\u20ac</td><td>${principal("f-2", "c-1", "1,000", "eur")}`),
       row("TEST BORROWER A", "01/2090", "05/2099", spread("f-3", "c-2", "5.25"))],
   );
   assert.deepEqual(line.maturity, { state: "MONTH", raw: "04/2099", year: 2099, month: 4, day: null });
@@ -84,6 +84,8 @@ test("does not trust a currency tag that the printed row contradicts", () => {
   assert.deepEqual(currency("TEST BORROWER A | Term loan", "\u20ac</td><td>\u00a3", "usd"), [null, "USD"]);
   assert.deepEqual(currency("TEST BORROWER A | Term loan", "\u20ac", "eur"), ["EUR", null]);
   assert.deepEqual(currency("TEST BORROWER A | Term loan", "$", "usd"), ["USD", null]);
+  assert.deepEqual(currency("TEST BORROWER A | Term loan", "", "eur"), [null, "EUR"]);
+  assert.deepEqual(currency("TEST BORROWER A | Term loan", "EUR", "eur"), ["EUR", null]);
 });
 
 test("removes a line number only when the printed name confirms it", () => {

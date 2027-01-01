@@ -61,7 +61,8 @@ export const RULES = [
     spec: "docs/DATA_MODEL.md",
     description: "Writes INDUSTRY and INSTRUMENT_TYPE from one parser v2 detail row when the iXBRL domain and context period match exactly. Does not trim, does not store dates, and does not parse single-row schedules." },
   // v2: adds interest rate, fair value, non-accrual footnote, and the printed currency check.
-  { code: "obs.filing_loan_line", kind: "EXTRACTION", version: "2",
+  // v3: a foreign currency tag on a row that prints no currency leaves the currency unknown.
+  { code: "obs.filing_loan_line", kind: "EXTRACTION", version: "3",
     files: ["pipeline/extract/filing-loan-lines.mjs", "pipeline/load/filing-loan-lines.mjs",
       "pipeline/normalize/date-heading.mjs", "pipeline/normalize/filing-text.mjs",
       "pipeline/normalize/instrument-type-footnote-ref.mjs"],

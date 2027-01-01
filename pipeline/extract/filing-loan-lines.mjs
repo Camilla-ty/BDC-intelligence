@@ -17,8 +17,9 @@ const KEPT_CONCEPTS = new Set([PRINCIPAL, SPREAD, RATE, PIK, FAIR_VALUE]);
 // The whole footnote must open with this statement, so a partial or past non-accrual is not read as one.
 const NON_ACCRUAL_NOTE = /^(?:loan|investment|debt investment|position)s? (?:was|were|is|are) on non-?accrual status as of ([a-z]+) (\d{1,2}), (\d{4})\b/i;
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
-// Printed symbols that name one currency. A bare "$" does not, so it is never read.
+// A printed symbol or code that names one currency. A bare "$" does not, so it is never read.
 const PRINTED_CURRENCY = new Map([["\u20ac", "EUR"], ["\u00a3", "GBP"], ["A$", "AUD"], ["C$", "CAD"]]);
+const CURRENCY_CELL = /^(\u20ac|\u00a3|[AC]\$|(?:EUR|GBP|AUD|CAD|CHF|SEK|NOK|DKK|NZD|JPY)\b)\s*[\d,.\u2014]*$/;
 
 const MATURITY_HEADING = /^Maturity(?:\s*\/\s*(?:Expiration|Dissolution))?(?:\s+Date)?(?:\s*\(\w+\))*$/i;
 const DATE_TEXT = /^(?:\d{1,2}\/)?\d{1,2}\/\d{4}$/;
@@ -148,7 +149,8 @@ function printedRows(html, contexts, periodEnd) {
         .map((cell) => cell.text.replace(/\s/g, "")).filter((text) => DATE_TEXT.test(text));
       if (!rows.has(contextId)) rows.set(contextId, []);
       const factId = [...row[0].matchAll(/<ix:nonFraction\b([^>]*)>/g)].map((m) => attr(m[1], "id")).find(Boolean) ?? null;
-      const currencies = filled.map((cell) => PRINTED_CURRENCY.get(/^(?:\u20ac|\u00a3|[AC]\$)/.exec(cell.text)?.[0])).filter(Boolean);
+      const currencies = filled.map((cell) => CURRENCY_CELL.exec(cell.text)?.[1]).filter(Boolean)
+        .map((mark) => PRINTED_CURRENCY.get(mark) ?? mark);
       rows.get(contextId).push({ dates, firstCell: filled[0]?.text ?? "", section, factId, currencies });
     }
   }
@@ -217,10 +219,11 @@ function nonAccrualNotes(html, periodEnd) {
 }
 
 // The tagged currency, unless the row prints another one. Then the printed currency is used and the
-// tag is kept beside it. Two printed currencies leave it unknown.
+// tag is kept beside it. Two printed currencies, or a foreign tag on a row that prints no currency,
+// leave it unknown.
 function principalCurrency(tagged, rows) {
   const printed = new Set(rows.flatMap((row) => row.currencies));
-  if (tagged === null || printed.size === 0 || (printed.size === 1 && printed.has(tagged))) return { currency: tagged, currencyTagged: null };
+  if (tagged === null || (printed.size === 0 && tagged === "USD") || (printed.size === 1 && printed.has(tagged))) return { currency: tagged, currencyTagged: null };
   return { currency: printed.size === 1 ? [...printed][0] : null, currencyTagged: tagged };
 }
 

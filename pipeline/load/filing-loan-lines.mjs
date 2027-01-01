@@ -3,7 +3,7 @@
 
 import { copyBlock, lit, num, queryRows } from "../lib/db.mjs";
 
-export const LOAN_LINE_RULE = Object.freeze({ code: "obs.filing_loan_line", version: "2" });
+export const LOAN_LINE_RULE = Object.freeze({ code: "obs.filing_loan_line", version: "3" });
 
 const VALUES = [
   "source_fact_id", "identifier_raw", "borrower_text", "instrument_raw", "section_raw",

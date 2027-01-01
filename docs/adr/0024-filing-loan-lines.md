@@ -42,7 +42,8 @@ them. The filing's schedule of investments is inline XBRL: each printed row carr
 - When no spread is tagged but a full interest rate is, the page shows that rate as "All-in rate". It is
   not called fixed, because no tag says so.
 - When the printed row shows another currency than the tag, the printed currency is used and the tag is
-  kept in `principal_currency_tagged`. Nine OBDC loans in the September 2026 filing need this.
+  kept in `principal_currency_tagged`. Nine OBDC loans in the September 2026 filing need this. Six more
+  are tagged EUR or GBP on rows that print no currency. The filing states no default, so those stay unknown.
 - A line missing from the latest filing is shown as no longer listed, never as repaid.
 
 ## Consequences

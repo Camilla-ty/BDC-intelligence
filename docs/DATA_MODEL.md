@@ -549,6 +549,8 @@ text, not a resolved legal entity.
 Rule version 2 adds the full interest rate, fair value, and `accrual_state`. `NON_ACCRUAL` needs the
 filer's footnote for that period end. `NOT_MARKED` means that footnote is not on the loan.
 `UNAVAILABLE` means the filing has no such footnote. Rows read by version 1 keep these fields NULL.
+`principal_currency_tagged` keeps a tag that the printed row does not support. `principal_currency` is then
+the printed currency, or NULL when the row prints none or two (rule version 3).
 
 `registry.loan_maturity_list` is the latest loaded filing per BDC compared with the one before it by
 printed name. It is not instrument continuity. `LINE_NOT_IN_LATEST` and `BORROWER_NOT_IN_LATEST`
