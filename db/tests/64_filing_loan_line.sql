@@ -1,4 +1,4 @@
--- Group 64: loan lines read from filing tables (migrations 0071 and 0072, ADR 0024).
+-- Group 64: loan lines read from filing tables (migrations 0071 to 0073, ADR 0024).
 -- Obviously fake borrowers, contexts, accessions, and 2099+ dates. No production filing.
 
 DO $$

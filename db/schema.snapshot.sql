@@ -8768,12 +8768,36 @@ ALTER TABLE registry.filing_relationship_decision ALTER COLUMN id ADD GENERATED 
 );
 
 CREATE VIEW registry.loan_maturity_list AS
- WITH filer AS MATERIALIZED (
-         SELECT DISTINCT fr.filing_id,
-            fr.registrant_id
-           FROM registry.current_filing_registrant fr
-          WHERE ((fr.registrant_link_status = 'LINKED'::text) AND (fr.filing_id IN ( SELECT filing_loan_line.filing_id
-                   FROM obs.filing_loan_line)))
+ WITH loaded AS MATERIALIZED (
+         SELECT DISTINCT filing_loan_line.filing_id
+           FROM obs.filing_loan_line
+        ), filer AS MATERIALIZED (
+         SELECT d.filing_id,
+            h.registrant_id
+           FROM (loaded d
+             CROSS JOIN LATERAL ( SELECT min(k.registrant_id) AS registrant_id
+                   FROM registry.filing_registrant_link k
+                  WHERE ((k.filing_id = d.filing_id) AND (NOT (EXISTS ( SELECT 1
+                           FROM registry.filing_registrant_link s
+                          WHERE (s.supersedes_id = k.id)))))
+                 HAVING (count(DISTINCT k.registrant_id) = 1)) h)
+        ), filer_name AS MATERIALIZED (
+         SELECT g.registrant_id,
+            v.name_raw
+           FROM (( SELECT DISTINCT filer.registrant_id
+                   FROM filer) g
+             CROSS JOIN LATERAL ( SELECT
+                        CASE
+                            WHEN (count(DISTINCT o.raw_value) = 1) THEN min(o.raw_value)
+                            ELSE NULL::text
+                        END AS name_raw
+                   FROM registry.registrant_attribute_observation o
+                  WHERE ((o.registrant_id = g.registrant_id) AND (o.attribute_code = 'NAME'::text) AND (NOT (EXISTS ( SELECT 1
+                           FROM registry.registrant_attribute_observation s
+                          WHERE (s.supersedes_id = o.id)))) AND (( SELECT a.source_type_code
+                           FROM (evidence.evidence e
+                             JOIN raw.artifact a ON ((a.id = e.artifact_id)))
+                          WHERE (e.id = o.evidence_id)) = 'SEC_SUBMISSIONS_JSON'::text))) v)
         ), line AS MATERIALIZED (
          SELECT l_1.id,
             fr.registrant_id,
@@ -8798,14 +8822,22 @@ CREATE VIEW registry.loan_maturity_list AS
             line.line_key,
             line.borrower_key,
             line.recency,
-            count(*) OVER (PARTITION BY line.registrant_id, line.recency, line.line_key) AS key_count
+            count(*) FILTER (WHERE (line.recency = 1)) OVER k AS latest_count,
+            count(*) FILTER (WHERE (line.recency = 2)) OVER k AS prior_count,
+            max(line.month_no) FILTER (WHERE (line.recency = 2)) OVER k AS o_month_no,
+            max(line.maturity_raw) FILTER (WHERE (line.recency = 2)) OVER k AS o_maturity_raw,
+            max(line.pik_state) FILTER (WHERE (line.recency = 2)) OVER k AS o_pik_state,
+            max(line.pik_rate) FILTER (WHERE (line.recency = 2)) OVER k AS o_pik_rate,
+            count(*) FILTER (WHERE (line.recency = 1)) OVER (PARTITION BY line.registrant_id, line.borrower_key) AS borrower_latest_count
            FROM line
           WHERE (line.recency <= 2)
-        ), period AS (
-         SELECT DISTINCT keyed.registrant_id,
-            keyed.recency,
-            keyed.report_date
+          WINDOW k AS (PARTITION BY line.registrant_id, line.line_key)
+        ), period AS MATERIALIZED (
+         SELECT keyed.registrant_id,
+            max(keyed.report_date) FILTER (WHERE (keyed.recency = 1)) AS latest_date,
+            max(keyed.report_date) FILTER (WHERE (keyed.recency = 2)) AS prior_date
            FROM keyed
+          GROUP BY keyed.registrant_id
         ), borrower_month AS MATERIALIZED (
          SELECT DISTINCT keyed.registrant_id,
             keyed.recency,
@@ -8816,49 +8848,65 @@ CREATE VIEW registry.loan_maturity_list AS
          SELECT n.id AS line_id,
             n.registrant_id,
             'CURRENT'::text AS listing_state,
-            pp.report_date AS compared_report_date,
+            p.prior_date AS compared_report_date,
                 CASE
-                    WHEN (pp.report_date IS NULL) THEN 'NO_PRIOR_FILING'::text
-                    WHEN ((o.id IS NULL) AND (n.key_count = 1)) THEN 'NAME_NOT_IN_PRIOR'::text
-                    WHEN ((o.id IS NULL) OR (o.month_no IS NULL) OR (n.month_no IS NULL)) THEN 'NOT_COMPARABLE'::text
-                    WHEN (n.month_no = o.month_no) THEN 'SAME_MONTH'::text
+                    WHEN (p.prior_date IS NULL) THEN 'NO_PRIOR_FILING'::text
+                    WHEN ((NOT n.paired) AND (n.latest_count = 1)) THEN 'NAME_NOT_IN_PRIOR'::text
+                    WHEN ((NOT n.paired) OR (n.o_month_no IS NULL) OR (n.month_no IS NULL)) THEN 'NOT_COMPARABLE'::text
+                    WHEN (n.month_no = n.o_month_no) THEN 'SAME_MONTH'::text
                     WHEN (EXISTS ( SELECT 1
                        FROM borrower_month b
-                      WHERE ((b.registrant_id = n.registrant_id) AND (b.borrower_key = n.borrower_key) AND (((b.recency = 2) AND (b.month_no = n.month_no)) OR ((b.recency = 1) AND (b.month_no = o.month_no)))))) THEN 'NOT_COMPARABLE'::text
-                    WHEN (n.month_no > o.month_no) THEN 'LATER'::text
+                      WHERE ((b.registrant_id = n.registrant_id) AND (b.borrower_key = n.borrower_key) AND (((b.recency = 2) AND (b.month_no = n.month_no)) OR ((b.recency = 1) AND (b.month_no = n.o_month_no)))))) THEN 'NOT_COMPARABLE'::text
+                    WHEN (n.month_no > n.o_month_no) THEN 'LATER'::text
                     ELSE 'EARLIER'::text
                 END AS maturity_change,
-            o.maturity_raw AS prior_maturity_raw,
+                CASE
+                    WHEN n.paired THEN n.o_maturity_raw
+                    ELSE NULL::text
+                END AS prior_maturity_raw,
                 CASE
                     WHEN ((n.pik_state <> 'REPORTED'::text) OR (n.pik_rate = (0)::numeric)) THEN NULL::text
-                    WHEN ((o.id IS NULL) OR (o.pik_state = 'MULTIPLE_VALUES'::text) OR (o.month_no IS DISTINCT FROM n.month_no)) THEN 'NOT_COMPARABLE'::text
-                    WHEN ((o.pik_state = 'NOT_TAGGED'::text) OR (o.pik_rate = (0)::numeric)) THEN 'NEW'::text
-                    WHEN (n.pik_rate > o.pik_rate) THEN 'HIGHER'::text
-                    WHEN (n.pik_rate < o.pik_rate) THEN 'LOWER'::text
+                    WHEN ((NOT n.paired) OR (n.o_pik_state = 'MULTIPLE_VALUES'::text) OR (n.o_month_no IS DISTINCT FROM n.month_no)) THEN 'NOT_COMPARABLE'::text
+                    WHEN ((n.o_pik_state = 'NOT_TAGGED'::text) OR (n.o_pik_rate = (0)::numeric)) THEN 'NEW'::text
+                    WHEN (n.pik_rate > n.o_pik_rate) THEN 'HIGHER'::text
+                    WHEN (n.pik_rate < n.o_pik_rate) THEN 'LOWER'::text
                     ELSE 'UNCHANGED'::text
                 END AS pik_change
-           FROM ((keyed n
-             LEFT JOIN period pp ON (((pp.registrant_id = n.registrant_id) AND (pp.recency = 2))))
-             LEFT JOIN keyed o ON (((o.registrant_id = n.registrant_id) AND (o.recency = 2) AND (o.line_key = n.line_key) AND (o.key_count = 1) AND (n.key_count = 1))))
-          WHERE (n.recency = 1)
+           FROM (( SELECT keyed.id,
+                    keyed.registrant_id,
+                    keyed.report_date,
+                    keyed.maturity_raw,
+                    keyed.pik_state,
+                    keyed.pik_rate,
+                    keyed.month_no,
+                    keyed.line_key,
+                    keyed.borrower_key,
+                    keyed.recency,
+                    keyed.latest_count,
+                    keyed.prior_count,
+                    keyed.o_month_no,
+                    keyed.o_maturity_raw,
+                    keyed.o_pik_state,
+                    keyed.o_pik_rate,
+                    keyed.borrower_latest_count,
+                    ((keyed.latest_count = 1) AND (keyed.prior_count = 1)) AS paired
+                   FROM keyed
+                  WHERE (keyed.recency = 1)) n
+             JOIN period p ON ((p.registrant_id = n.registrant_id)))
         UNION ALL
          SELECT o.id,
             o.registrant_id,
             'PRIOR_ONLY'::text,
-            lp.report_date,
+            p.latest_date,
                 CASE
-                    WHEN (EXISTS ( SELECT 1
-                       FROM borrower_month b
-                      WHERE ((b.registrant_id = o.registrant_id) AND (b.recency = 1) AND (b.borrower_key = o.borrower_key)))) THEN 'LINE_NOT_IN_LATEST'::text
+                    WHEN (o.borrower_latest_count > 0) THEN 'LINE_NOT_IN_LATEST'::text
                     ELSE 'BORROWER_NOT_IN_LATEST'::text
                 END AS "case",
             NULL::text,
             NULL::text
            FROM (keyed o
-             JOIN period lp ON (((lp.registrant_id = o.registrant_id) AND (lp.recency = 1))))
-          WHERE ((o.recency = 2) AND (NOT (EXISTS ( SELECT 1
-                   FROM keyed n
-                  WHERE ((n.registrant_id = o.registrant_id) AND (n.recency = 1) AND (n.line_key = o.line_key))))))
+             JOIN period p ON ((p.registrant_id = o.registrant_id)))
+          WHERE ((o.recency = 2) AND (o.latest_count = 0))
         )
  SELECT l.id AS line_id,
     c.listing_state,
@@ -8893,14 +8941,7 @@ CREATE VIEW registry.loan_maturity_list AS
      JOIN obs.filing_loan_line l ON ((l.id = c.line_id)))
      JOIN registry.registrant r ON ((r.id = c.registrant_id)))
      JOIN registry.filing f ON ((f.id = l.filing_id)))
-     LEFT JOIN ( SELECT current_registrant_attribute.registrant_id,
-                CASE
-                    WHEN (count(DISTINCT current_registrant_attribute.raw_value) = 1) THEN min(current_registrant_attribute.raw_value)
-                    ELSE NULL::text
-                END AS name_raw
-           FROM registry.current_registrant_attribute
-          WHERE (current_registrant_attribute.attribute_code = 'NAME'::text)
-          GROUP BY current_registrant_attribute.registrant_id) nm ON ((nm.registrant_id = c.registrant_id)))
+     LEFT JOIN filer_name nm ON ((nm.registrant_id = c.registrant_id)))
      LEFT JOIN LATERAL ( SELECT fd.document_url
            FROM ((evidence.evidence e
              JOIN registry.filing_document_artifact fda ON ((fda.artifact_id = e.artifact_id)))
