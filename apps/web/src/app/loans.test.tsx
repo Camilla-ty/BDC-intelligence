@@ -43,7 +43,10 @@ describe("Maturing loans", () => {
     expect(screen.queryByRole("link", { name: "2099-09-30" })).toBeNull();
     fireEvent.click(button);
     expect(button.getAttribute("aria-expanded")).toBe("true");
-    const loans = within(screen.getByRole("table", { name: "Loans to TEST BORROWER A" }));
+    const loans = within(screen.getByRole("rowgroup", { name: "Loans to TEST BORROWER A" }));
+    const columns = screen.getAllByRole("columnheader").length;
+    for (const row of screen.getAllByRole("row")) expect(row.children).toHaveLength(columns);
+    expect(screen.getAllByRole("table")).toHaveLength(1);
     expect(loans.getByText("Apr 2028")).toBeTruthy();
     expect(loans.getByText("Was 04/2027 (later)")).toBeTruthy();
     expect(loans.getByText("First Lien Debt")).toBeTruthy();
@@ -51,7 +54,7 @@ describe("Maturing loans", () => {
     expect(loans.getByText("New since last filing")).toBeTruthy();
     expect(loans.getByRole("link", { name: "2099-09-30" }).getAttribute("href")).toBe(`${URL_TEST}#f-1`);
     fireEvent.click(button);
-    expect(screen.queryByRole("table", { name: "Loans to TEST BORROWER A" })).toBeNull();
+    expect(screen.queryByRole("rowgroup", { name: "Loans to TEST BORROWER A" })).toBeNull();
     expect(screen.getByText(/Maturity read on 2 of 3 loan lines/)).toBeTruthy();
   });
 
@@ -64,7 +67,7 @@ describe("Maturing loans", () => {
     await open();
     expect(screen.getByText("USD 2,000.5")).toBeTruthy();
     expect(screen.getByText("2 BDCs")).toBeTruthy();
-    expect(screen.getByText("Latest: Sep 2028")).toBeTruthy();
+    expect(screen.getByText("Apr 2028 – Sep 2028")).toBeTruthy();
     expect(screen.getByText("No single amount on 1 of 2 loans")).toBeTruthy();
     expect(screen.getAllByText("EUR 1,000")).toHaveLength(1);
   });
