@@ -4,13 +4,21 @@
 
 import { normalizeDisclosedDate } from "../normalize/date-heading.mjs";
 import { decodeHtmlEntities, stripTags } from "../normalize/filing-text.mjs";
+import { factFootnoteLinks } from "../normalize/instrument-type-footnote-ref.mjs";
 
 const IDENTIFIER_DIMENSION = "us-gaap:InvestmentIdentifierAxis";
 const PRINCIPAL = "us-gaap:InvestmentOwnedBalancePrincipalAmount";
 const SPREAD = "us-gaap:InvestmentBasisSpreadVariableRate";
 const RATE = "us-gaap:InvestmentInterestRate";
 const PIK = "us-gaap:InvestmentInterestRatePaidInKind";
-const KEPT_CONCEPTS = new Set([PRINCIPAL, SPREAD, RATE, PIK]);
+const FAIR_VALUE = "us-gaap:InvestmentOwnedAtFairValue";
+const KEPT_CONCEPTS = new Set([PRINCIPAL, SPREAD, RATE, PIK, FAIR_VALUE]);
+
+// The whole footnote must open with this statement, so a partial or past non-accrual is not read as one.
+const NON_ACCRUAL_NOTE = /^(?:loan|investment|debt investment|position)s? (?:was|were|is|are) on non-?accrual status as of ([a-z]+) (\d{1,2}), (\d{4})\b/i;
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+// Printed symbols that name one currency. A bare "$" does not, so it is never read.
+const PRINTED_CURRENCY = new Map([["\u20ac", "EUR"], ["\u00a3", "GBP"], ["A$", "AUD"], ["C$", "CAD"]]);
 
 const MATURITY_HEADING = /^Maturity(?:\s*\/\s*(?:Expiration|Dissolution))?(?:\s+Date)?(?:\s*\(\w+\))*$/i;
 const DATE_TEXT = /^(?:\d{1,2}\/)?\d{1,2}\/\d{4}$/;
@@ -140,7 +148,8 @@ function printedRows(html, contexts, periodEnd) {
         .map((cell) => cell.text.replace(/\s/g, "")).filter((text) => DATE_TEXT.test(text));
       if (!rows.has(contextId)) rows.set(contextId, []);
       const factId = [...row[0].matchAll(/<ix:nonFraction\b([^>]*)>/g)].map((m) => attr(m[1], "id")).find(Boolean) ?? null;
-      rows.get(contextId).push({ dates, firstCell: filled[0]?.text ?? "", section, factId });
+      const currencies = filled.map((cell) => PRINTED_CURRENCY.get(/^(?:\u20ac|\u00a3|[AC]\$)/.exec(cell.text)?.[0])).filter(Boolean);
+      rows.get(contextId).push({ dates, firstCell: filled[0]?.text ?? "", section, factId, currencies });
     }
   }
   return rows;
@@ -186,17 +195,49 @@ function isLoan(identifier, facts) {
   return debt && (facts?.has(PRINCIPAL) || facts?.has(RATE)) === true;
 }
 
+// Contexts whose own facts carry the filer's non-accrual footnote for this period end.
+// null when the document has no such footnote: then an unmarked loan says nothing.
+function nonAccrualNotes(html, periodEnd) {
+  const notes = new Map();
+  for (const match of html.matchAll(/<ix:footnote\b([^>]*)>([\s\S]*?)<\/ix:footnote>/g)) {
+    const text = cellText(match[2]);
+    const stated = NON_ACCRUAL_NOTE.exec(text);
+    const month = stated ? MONTHS.indexOf(stated[1].toLowerCase()) + 1 : 0;
+    if (month === 0 || `${stated[3]}-${String(month).padStart(2, "0")}-${stated[2].padStart(2, "0")}` !== periodEnd) continue;
+    notes.set(attr(match[1], "id"), text);
+  }
+  if (notes.size === 0) return null;
+  const contextOfFact = new Map();
+  for (const match of html.matchAll(/<ix:nonFraction\b([^>]*)>/g)) contextOfFact.set(attr(match[1], "id"), attr(match[1], "contextRef"));
+  const marked = new Map();
+  for (const { from, to } of factFootnoteLinks(html)) {
+    if (notes.has(to) && contextOfFact.has(from)) marked.set(contextOfFact.get(from), { state: "NON_ACCRUAL", raw: notes.get(to), footnoteId: to });
+  }
+  return marked;
+}
+
+// The tagged currency, unless the row prints another one. Then the printed currency is used and the
+// tag is kept beside it. Two printed currencies leave it unknown.
+function principalCurrency(tagged, rows) {
+  const printed = new Set(rows.flatMap((row) => row.currencies));
+  if (tagged === null || printed.size === 0 || (printed.size === 1 && printed.has(tagged))) return { currency: tagged, currencyTagged: null };
+  return { currency: printed.size === 1 ? [...printed][0] : null, currencyTagged: tagged };
+}
+
 export function extractFilingLoanLines(html, periodEnd) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(periodEnd ?? "")) throw new Error("period end must be yyyy-mm-dd");
   const contexts = investmentContexts(html);
   const units = currencyUnits(html);
   const facts = factsByContext(html, contexts, periodEnd);
   const printed = printedRows(html, contexts, periodEnd);
+  const nonAccrual = nonAccrualNotes(html, periodEnd);
+  const unmarked = { state: nonAccrual === null ? "UNAVAILABLE" : "NOT_MARKED", raw: null, footnoteId: null };
   const lines = [];
   for (const [contextId, context] of contexts) {
     if (context?.periodEnd !== periodEnd || !isLoan(context.identifier, facts.get(contextId))) continue;
     const rows = printed.get(contextId) ?? [];
     const principal = soleFact(facts.get(contextId), PRINCIPAL);
+    const fairValue = soleFact(facts.get(contextId), FAIR_VALUE);
     const sections = new Set(rows.map((row) => row.section));
     lines.push({
       contextId,
@@ -206,9 +247,12 @@ export function extractFilingLoanLines(html, periodEnd) {
       instrument: identifierParts(context.identifier).instrument,
       section: sections.size === 1 ? [...sections][0] : null,
       maturity: maturityOf(rows),
-      principal: { ...principal, currency: units.get(principal.unit) ?? null },
+      principal: { ...principal, ...principalCurrency(units.get(principal.unit) ?? null, rows) },
       spread: soleFact(facts.get(contextId), SPREAD),
       pik: soleFact(facts.get(contextId), PIK),
+      interestRate: soleFact(facts.get(contextId), RATE),
+      fairValue: { ...fairValue, currency: units.get(fairValue.unit) ?? null },
+      accrual: nonAccrual?.get(contextId) ?? unmarked,
     });
   }
   return lines;

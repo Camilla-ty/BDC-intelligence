@@ -88,6 +88,9 @@ export function LoanFilterBar({ filters, lenders }: { filters: LoanFilters; lend
       <label className="flex items-center gap-2 py-1.5 text-sm">
         <input type="checkbox" name="pik" value="1" checked={draft.pik} onChange={(event) => choose({ pik: event.target.checked })} /> PIK reported
       </label>
+      <label className="flex items-center gap-2 py-1.5 text-sm">
+        <input type="checkbox" name="nonaccrual" value="1" checked={draft.nonAccrual} onChange={(event) => choose({ nonAccrual: event.target.checked })} /> Non-accrual
+      </label>
       <span role="status" className="py-1.5 text-sm text-muted">{pending ? "Updating…" : ""}</span>
     </form>
   );

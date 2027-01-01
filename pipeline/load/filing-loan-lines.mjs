@@ -3,13 +3,16 @@
 
 import { copyBlock, lit, num, queryRows } from "../lib/db.mjs";
 
-export const LOAN_LINE_RULE = Object.freeze({ code: "obs.filing_loan_line", version: "1" });
+export const LOAN_LINE_RULE = Object.freeze({ code: "obs.filing_loan_line", version: "2" });
 
 const VALUES = [
   "source_fact_id", "identifier_raw", "borrower_text", "instrument_raw", "section_raw",
   "maturity_state", "maturity_raw", "maturity_year", "maturity_month", "maturity_day",
   "principal_state", "principal_raw", "principal_amount", "principal_currency",
   "spread_state", "spread_raw", "spread_rate", "pik_state", "pik_raw", "pik_rate",
+  "principal_currency_tagged", "interest_rate_state", "interest_rate_raw", "interest_rate",
+  "fair_value_state", "fair_value_raw", "fair_value_amount", "fair_value_currency",
+  "accrual_state", "accrual_note_raw", "accrual_footnote_id",
 ];
 
 export function loanLineRow(line) {
@@ -18,6 +21,9 @@ export function loanLineRow(line) {
     line.maturity.state, line.maturity.raw, line.maturity.year, line.maturity.month, line.maturity.day,
     line.principal.state, line.principal.raw, line.principal.value, line.principal.currency,
     line.spread.state, line.spread.raw, line.spread.value, line.pik.state, line.pik.raw, line.pik.value,
+    line.principal.currencyTagged, line.interestRate.state, line.interestRate.raw, line.interestRate.value,
+    line.fairValue.state, line.fairValue.raw, line.fairValue.value, line.fairValue.currency,
+    line.accrual.state, line.accrual.raw, line.accrual.footnoteId,
   ];
 }
 
@@ -28,7 +34,10 @@ CREATE TEMP TABLE _line (
   filing_context_id text PRIMARY KEY, source_fact_id text, identifier_raw text, borrower_text text, instrument_raw text, section_raw text,
   maturity_state text, maturity_raw text, maturity_year integer, maturity_month integer, maturity_day integer,
   principal_state text, principal_raw text, principal_amount numeric, principal_currency text,
-  spread_state text, spread_raw text, spread_rate numeric, pik_state text, pik_raw text, pik_rate numeric
+  spread_state text, spread_raw text, spread_rate numeric, pik_state text, pik_raw text, pik_rate numeric,
+  principal_currency_tagged text, interest_rate_state text, interest_rate_raw text, interest_rate numeric,
+  fair_value_state text, fair_value_raw text, fair_value_amount numeric, fair_value_currency text,
+  accrual_state text, accrual_note_raw text, accrual_footnote_id text
 ) ON COMMIT DROP;
 ${copyBlock("_line", ["filing_context_id", ...VALUES], lines.map(loanLineRow))}
 CREATE TEMP TABLE _change ON COMMIT DROP AS

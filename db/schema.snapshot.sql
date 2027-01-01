@@ -6993,10 +6993,41 @@ CREATE TABLE obs.filing_loan_line (
     supersedes_id bigint,
     supersede_reason text,
     recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    principal_currency_tagged text,
+    interest_rate_state text,
+    interest_rate_raw text,
+    interest_rate numeric,
+    fair_value_state text,
+    fair_value_raw text,
+    fair_value_amount numeric,
+    fair_value_currency text,
+    accrual_state text,
+    accrual_note_raw text,
+    accrual_footnote_id text,
+    CONSTRAINT filing_loan_line_accrual_note_raw_check CHECK ((btrim(accrual_note_raw) <> ''::text)),
+    CONSTRAINT filing_loan_line_accrual_parts CHECK (
+CASE
+    WHEN (accrual_state = 'NON_ACCRUAL'::text) THEN (num_nonnulls(accrual_note_raw, accrual_footnote_id) = 2)
+    ELSE (num_nonnulls(accrual_note_raw, accrual_footnote_id) = 0)
+END),
+    CONSTRAINT filing_loan_line_accrual_state_check CHECK ((accrual_state = ANY (ARRAY['NON_ACCRUAL'::text, 'NOT_MARKED'::text, 'UNAVAILABLE'::text]))),
     CONSTRAINT filing_loan_line_borrower_text_check CHECK ((btrim(borrower_text) <> ''::text)),
+    CONSTRAINT filing_loan_line_fair_value_currency_check CHECK ((fair_value_currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT filing_loan_line_fair_value_parts CHECK (
+CASE
+    WHEN (fair_value_state = 'REPORTED'::text) THEN (num_nonnulls(fair_value_raw, fair_value_amount) = 2)
+    ELSE (num_nonnulls(fair_value_raw, fair_value_amount, fair_value_currency) = 0)
+END),
+    CONSTRAINT filing_loan_line_fair_value_state_check CHECK ((fair_value_state = ANY (ARRAY['REPORTED'::text, 'NOT_TAGGED'::text, 'MULTIPLE_VALUES'::text]))),
     CONSTRAINT filing_loan_line_filing_context_id_check CHECK ((filing_context_id ~ '^[A-Za-z0-9_-]+$'::text)),
     CONSTRAINT filing_loan_line_identifier_raw_check CHECK ((btrim(identifier_raw) <> ''::text)),
     CONSTRAINT filing_loan_line_instrument_raw_check CHECK ((btrim(instrument_raw) <> ''::text)),
+    CONSTRAINT filing_loan_line_interest_rate_parts CHECK (
+CASE
+    WHEN (interest_rate_state = 'REPORTED'::text) THEN (num_nonnulls(interest_rate_raw, interest_rate) = 2)
+    ELSE (num_nonnulls(interest_rate_raw, interest_rate) = 0)
+END),
+    CONSTRAINT filing_loan_line_interest_rate_state_check CHECK ((interest_rate_state = ANY (ARRAY['REPORTED'::text, 'NOT_TAGGED'::text, 'MULTIPLE_VALUES'::text]))),
     CONSTRAINT filing_loan_line_maturity_day_check CHECK (((maturity_day >= 1) AND (maturity_day <= 31))),
     CONSTRAINT filing_loan_line_maturity_month_check CHECK (((maturity_month >= 1) AND (maturity_month <= 12))),
     CONSTRAINT filing_loan_line_maturity_parts CHECK (
@@ -7013,9 +7044,11 @@ END),
     CONSTRAINT filing_loan_line_pik_parts CHECK ((((pik_state = 'REPORTED'::text) = ((pik_raw IS NOT NULL) AND (pik_rate IS NOT NULL))) AND ((pik_state = 'REPORTED'::text) OR (num_nonnulls(pik_raw, pik_rate) = 0)))),
     CONSTRAINT filing_loan_line_pik_state_check CHECK ((pik_state = ANY (ARRAY['REPORTED'::text, 'NOT_TAGGED'::text, 'MULTIPLE_VALUES'::text]))),
     CONSTRAINT filing_loan_line_principal_currency_check CHECK ((principal_currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT filing_loan_line_principal_currency_tagged_check CHECK ((principal_currency_tagged ~ '^[A-Z]{3}$'::text)),
     CONSTRAINT filing_loan_line_principal_parts CHECK ((((principal_state = 'REPORTED'::text) = ((principal_raw IS NOT NULL) AND (principal_amount IS NOT NULL))) AND ((principal_state = 'REPORTED'::text) OR (num_nonnulls(principal_raw, principal_amount, principal_currency) = 0)))),
     CONSTRAINT filing_loan_line_principal_state_check CHECK ((principal_state = ANY (ARRAY['REPORTED'::text, 'NOT_TAGGED'::text, 'MULTIPLE_VALUES'::text]))),
     CONSTRAINT filing_loan_line_section_raw_check CHECK ((btrim(section_raw) <> ''::text)),
+    CONSTRAINT filing_loan_line_signals_read_together CHECK ((num_nonnulls(interest_rate_state, fair_value_state, accrual_state) = ANY (ARRAY[0, 3]))),
     CONSTRAINT filing_loan_line_source_fact_id_check CHECK ((source_fact_id ~ '^[A-Za-z0-9_.-]+$'::text)),
     CONSTRAINT filing_loan_line_spread_parts CHECK ((((spread_state = 'REPORTED'::text) = ((spread_raw IS NOT NULL) AND (spread_rate IS NOT NULL))) AND ((spread_state = 'REPORTED'::text) OR (num_nonnulls(spread_raw, spread_rate) = 0)))),
     CONSTRAINT filing_loan_line_spread_state_check CHECK ((spread_state = ANY (ARRAY['REPORTED'::text, 'NOT_TAGGED'::text, 'MULTIPLE_VALUES'::text])))
@@ -7026,6 +7059,10 @@ COMMENT ON TABLE obs.filing_loan_line IS 'Append-only. One loan-like investment 
 COMMENT ON COLUMN obs.filing_loan_line.source_fact_id IS 'The id attribute of a tagged number on the printed row. It opens the filing at that row.';
 
 COMMENT ON COLUMN obs.filing_loan_line.evidence_id IS 'L2 HTML_ANCHOR ix-context-row:<filing_context_id> on the filing primary document.';
+
+COMMENT ON COLUMN obs.filing_loan_line.principal_currency_tagged IS 'Set only when the printed row shows another currency than the tag. principal_currency is then the printed currency, or NULL when the row prints two.';
+
+COMMENT ON COLUMN obs.filing_loan_line.accrual_state IS 'NON_ACCRUAL: the filer links its non-accrual footnote for this period end to the loan. NOT_MARKED: the filing has that footnote, but not on this loan. UNAVAILABLE: the filing has no such footnote, so nothing is known.';
 
 CREATE VIEW obs.current_filing_loan_line AS
  SELECT id,
@@ -7057,7 +7094,18 @@ CREATE VIEW obs.current_filing_loan_line AS
     run_id,
     supersedes_id,
     supersede_reason,
-    recorded_at
+    recorded_at,
+    principal_currency_tagged,
+    interest_rate_state,
+    interest_rate_raw,
+    interest_rate,
+    fair_value_state,
+    fair_value_raw,
+    fair_value_amount,
+    fair_value_currency,
+    accrual_state,
+    accrual_note_raw,
+    accrual_footnote_id
    FROM obs.filing_loan_line l
   WHERE (NOT (EXISTS ( SELECT 1
            FROM obs.filing_loan_line s
@@ -8936,7 +8984,23 @@ CREATE VIEW registry.loan_maturity_list AS
     f.accession_number,
     l.filing_context_id,
     l.source_fact_id,
-    doc.document_url
+    doc.document_url,
+    l.principal_currency_tagged,
+    l.interest_rate_state,
+    l.interest_rate,
+    l.fair_value_state,
+    l.fair_value_amount,
+    l.fair_value_currency,
+    l.accrual_state,
+        CASE
+            WHEN ((l.principal_state = 'REPORTED'::text) AND (l.fair_value_state = 'REPORTED'::text) AND (l.principal_currency IS NOT NULL) AND (l.fair_value_currency IS NOT NULL)) THEN
+            CASE
+                WHEN (l.principal_currency <> l.fair_value_currency) THEN 'CURRENCY_DIFFERS'::text
+                WHEN (l.principal_amount = (0)::numeric) THEN 'NO_BALANCE'::text
+                ELSE 'COMPUTED'::text
+            END
+            ELSE 'UNKNOWN'::text
+        END AS value_state
    FROM (((((compared c
      JOIN obs.filing_loan_line l ON ((l.id = c.line_id)))
      JOIN registry.registrant r ON ((r.id = c.registrant_id)))
