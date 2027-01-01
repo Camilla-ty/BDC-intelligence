@@ -8769,7 +8769,7 @@ ALTER TABLE registry.filing_relationship_decision ALTER COLUMN id ADD GENERATED 
 
 CREATE VIEW registry.loan_maturity_list AS
  WITH filer AS MATERIALIZED (
-         SELECT fr.filing_id,
+         SELECT DISTINCT fr.filing_id,
             fr.registrant_id
            FROM registry.current_filing_registrant fr
           WHERE ((fr.registrant_link_status = 'LINKED'::text) AND (fr.filing_id IN ( SELECT filing_loan_line.filing_id

@@ -68,7 +68,7 @@ async function fetchSubmissions({ client, dataDir, sessionId, ciks }) {
 
 function storedFiling(database, { cik, accession }) {
   const rows = queryRows(database, `
-SELECT f.id, d.id, d.document_url
+SELECT DISTINCT f.id, d.id, d.document_url
 FROM registry.filing f
 JOIN registry.current_filing_registrant fr ON fr.filing_id = f.id AND fr.registrant_link_status = 'LINKED' AND fr.cik = ${num(cik)}
 JOIN registry.filing_document d ON d.filing_id = f.id AND d.named_by = 'SUBMISSIONS_PRIMARY_DOCUMENT'

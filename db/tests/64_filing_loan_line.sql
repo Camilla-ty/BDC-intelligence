@@ -1,4 +1,4 @@
--- Group 64: loan lines read from filing tables (migration 0071, ADR 0024).
+-- Group 64: loan lines read from filing tables (migrations 0071 and 0072, ADR 0024).
 -- Obviously fake borrowers, contexts, accessions, and 2099+ dates. No production filing.
 
 DO $$
@@ -18,6 +18,24 @@ BEGIN
     INSERT INTO registry.filing_document_artifact (filing_document_id, artifact_id, run_id) VALUES (d, a, pg_temp.fx('run'));
     PERFORM pg_temp.put('ll_filing_' || k, f);
     PERFORM pg_temp.put('ll_artifact_' || k, a);
+  END LOOP;
+END $$;
+
+-- Both filings are linked to the same BDC by a second source, as loaded filings are.
+DO $$
+DECLARE a bigint; e bigint; i integer;
+  body constant text := '{"cik":"9999999901","filings":{"recent":{"accessionNumber":["0000000000-00-000064","0000000000-00-000063"]}}}';
+BEGIN
+  INSERT INTO raw.artifact (source_url, final_url, source_type_code, http_status, byte_size, sha256, retrieved_at, storage_key, run_id)
+  VALUES ('https://data.sec.gov/submissions/CIK9999999901.json', 'https://data.sec.gov/submissions/CIK9999999901.json',
+          'SEC_SUBMISSIONS_JSON', 200, octet_length(body), encode(sha256(convert_to(body, 'UTF8')), 'hex'),
+          '2099-12-01T00:00:00Z', 'test-only/loan-json', pg_temp.fx('run')) RETURNING id INTO a;
+  INSERT INTO raw.json_document (artifact_id, body, run_id) VALUES (a, body, pg_temp.fx('run'));
+  FOR i IN 0..1 LOOP
+    INSERT INTO evidence.evidence (evidence_level, artifact_id, locator_type, json_path, run_id)
+    VALUES ('REGISTRY', a, 'JSON_PATH', format('$."filings"."recent"."accessionNumber"[%s]', i), pg_temp.fx('run')) RETURNING id INTO e;
+    INSERT INTO registry.filing_registrant_link (filing_id, registrant_id, link_source, run_id, evidence_id)
+    VALUES (pg_temp.fx(CASE i WHEN 0 THEN 'll_filing_latest' ELSE 'll_filing_prior' END), pg_temp.fx('registrant'), 'SUBMISSIONS_JSON', pg_temp.fx('run'), e);
   END LOOP;
 END $$;
 
@@ -83,6 +101,10 @@ SELECT pg_temp.check('unlisted lines separate a listed borrower from an unlisted
   pg_temp.change_of('p-c2', 'PRIOR_ONLY') = 'LINE_NOT_IN_LATEST'
   AND pg_temp.change_of('p-d', 'PRIOR_ONLY') = 'BORROWER_NOT_IN_LATEST'
   AND pg_temp.change_of('p-a', 'PRIOR_ONLY') IS NULL);
+
+SELECT pg_temp.check('a BDC linked by two sources lists each loan line once', (
+  SELECT count(*) = count(DISTINCT line_id) AND count(*) = 10
+  FROM registry.loan_maturity_list WHERE registrant_cik = '9999999901'));
 
 SELECT pg_temp.expect_error('evidence for another row cannot back a loan line', 'BDCI1', ARRAY[
   $$SELECT pg_temp.loan_line('latest', 'n-x', 'TEST BORROWER X | TEST LOAN', 4, 2101, NULL, 'n-other')$$]);
