@@ -25,7 +25,9 @@ them. The filing's schedule of investments is inline XBRL: each printed row carr
 - `registry.loan_maturity_list` compares the latest filing with the one before it by printed name.
   This is not instrument continuity (G-15). Because a BDC can renumber its loans, a changed date
   is stated only when no line of that borrower already had the new month or still has the old one.
-- The page groups lines by printed borrower name, ignoring punctuation. That is a display grouping,
+- The page groups lines by printed borrower name, ignoring punctuation and a bracketed "(dba …)" or
+  "(f/k/a …)" name, which some BDCs add and others leave out. The bracketed name stays visible and
+  searchable, and a loan whose filing names the borrower differently says so. That is a display grouping,
   not an entity decision. Total principal is an exact SQL sum per currency over the lines matching the
   filters, and is Unknown when any of those lines has no single reported amount.
 - A borrower row also shows the lowest and highest reported spread and PIK rate, and says how many of

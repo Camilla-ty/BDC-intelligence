@@ -2,7 +2,7 @@
 
 import { Fragment, useState, type ReactNode } from "react";
 import { StateText } from "@/components/StateText";
-import { ALL_IN_NOTE, maturityRange } from "@/lib/loan-maturities";
+import { ALL_IN_NOTE, listedAs, maturityRange } from "@/lib/loan-maturities";
 import type { Lender, LoanGroup, LoanRow } from "@/lib/loan-maturities";
 
 // Borrower rows and loan rows share these columns, so every value lines up whichever borrowers are open.
@@ -43,12 +43,16 @@ function RateText({ text, strong = false }: { text: string; strong?: boolean }) 
   return <span className={absent ? "text-muted" : strong ? "font-semibold" : undefined}>{text}</span>;
 }
 
-function LoanLine({ loan }: { loan: LoanRow }) {
+function LoanLine({ loan, borrower }: { loan: LoanRow; borrower: string }) {
+  const listed = listedAs(loan.borrower, borrower);
   return (
     <tr className="border-b border-line bg-white align-top">
       <td data-label="Loan" className={`${CELL} pl-7`}>
         <span className="flex items-start justify-between gap-2">
-          <span><StateText text={loan.loan} /></span>
+          <span>
+            <StateText text={loan.loan} />
+            {listed ? <span className={NOTE}>{listed}</span> : null}
+          </span>
           {loan.nonAccrual ? <span className={ALERT}>Non-accrual</span> : null}
         </span>
       </td>
@@ -168,7 +172,7 @@ export function LoanGroupTable({ groups }: { groups: LoanGroup[] }) {
               </tbody>
               {open ? (
                 <tbody id={panel} aria-label={`Loans to ${group.borrower}`}>
-                  {group.loans.map((loan) => <LoanLine key={loan.id} loan={loan} />)}
+                  {group.loans.map((loan) => <LoanLine key={loan.id} loan={loan} borrower={group.borrower} />)}
                 </tbody>
               ) : null}
             </Fragment>

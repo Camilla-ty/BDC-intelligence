@@ -7,7 +7,7 @@ vi.mock("@/server/sql-text", () => ({ executeSql: mocks.executeSql }));
 vi.mock("@/server/auth/access", () => ({ requireAuthenticatedUser: mocks.requireAuthenticatedUser }));
 
 import LoansPage from "@/app/loans/page";
-import { amountText, filingSummary, loanSourceUrl, LOANS_GONE_NOTE, LOANS_INVALID_FILTER, LOANS_READ_ERROR, maturityRange, maturityText, pageNumbers, parseLoanFilters, pikSummary, rateSourceUrl, rateText, spreadSummary, spreadText, valueText } from "@/lib/loan-maturities";
+import { amountText, filingSummary, listedAs, loanSourceUrl, LOANS_GONE_NOTE, LOANS_INVALID_FILTER, LOANS_READ_ERROR, maturityRange, maturityText, pageNumbers, parseLoanFilters, pikSummary, rateSourceUrl, rateText, spreadSummary, spreadText, valueText } from "@/lib/loan-maturities";
 import { loanListSql } from "@/server/load-loan-maturities";
 
 const URL_TEST = "https://www.sec.gov/Archives/edgar/data/9999999901/000000000099000001/test-only.htm";
@@ -113,6 +113,19 @@ describe("Maturing loans", () => {
     expect(loans.getByRole("link", { name: "4.0000 CAD per USD, 30 Sep 2099" }).getAttribute("href")).toBe(converted.rate_url);
     expect(rateText("2.0000", "USD_PER_UNIT", "EUR", "2099-09-30")).toBe("2.0000 USD per EUR, 30 Sep 2099");
     expect(rateSourceUrl("https://example.com/releases/h10/hist/test-only.htm")).toBeNull();
+  });
+
+  it("groups past a trading name, finds it in a search, and says how each filing names the borrower", async () => {
+    const sql = loanListSql(parseLoanFilters({ q: "TEST TRADE" })!, 1);
+    expect(sql).toContain(String.raw`regexp_replace(m.borrower_text, '\((dba|d/b/a|fka|f/k/a)\s[^()]*\)', '', 'gi')`);
+    expect(sql).toContain("l.k = ANY (ARRAY(SELECT k FROM base WHERE borrower_text ILIKE '%TEST TRADE%'");
+    const name = "TEST BORROWER A, LLC (dba TEST TRADE)";
+    mocks.executeSql.mockResolvedValue(body([{ ...GROUP, borrower: name, loans: [{ ...ROW, borrower_text: name }, { ...ROW, id: "2", borrower_text: "TEST BORROWER A LLC" }] }]));
+    await open();
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(screen.getByText("Listed as TEST BORROWER A LLC")).toBeTruthy();
+    expect(screen.getAllByText(/Listed as/)).toHaveLength(1);
+    expect(listedAs("TEST BORROWER A, L.P.", "TEST BORROWER A LP")).toBeNull();
   });
 
   it("shows the range, every page number, and a disabled Previous on the first page", async () => {
