@@ -141,6 +141,14 @@ export function LoanGroupTable({ groups }: { groups: LoanGroup[] }) {
                       {group.sponsor.date ? ` · ${group.sponsor.date}` : null}
                       {group.sponsor.note ? ` · ${group.sponsor.note}` : null}
                     </span>
+                    {group.listing ? (
+                      <span className={`${NOTE} pl-5`}>
+                        Listed: <StateText text={group.listing.text} />
+                        {group.listing.url ? <> · <a href={group.listing.url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} className="text-accent">Listing source</a></> : null}
+                        {group.listing.date ? ` · ${group.listing.date}` : null}
+                        {group.listing.note ? ` · ${group.listing.note}` : null}
+                      </span>
+                    ) : null}
                   </td>
                   <td data-label="Loans" className={NUMBER}>{group.loans.length}</td>
                   <td data-label="Lender" className={CELL}>

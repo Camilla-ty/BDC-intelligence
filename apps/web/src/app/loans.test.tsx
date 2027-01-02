@@ -7,7 +7,7 @@ vi.mock("@/server/sql-text", () => ({ executeSql: mocks.executeSql }));
 vi.mock("@/server/auth/access", () => ({ requireAuthenticatedUser: mocks.requireAuthenticatedUser }));
 
 import LoansPage from "@/app/loans/page";
-import { amountText, filingSummary, listedAs, loanSourceUrl, LOANS_GONE_NOTE, LOANS_INVALID_FILTER, LOANS_READ_ERROR, maturityRange, maturityText, pageNumbers, parseLoanFilters, pikSummary, rateSourceUrl, rateText, sponsorSourceUrl, sponsorText, spreadSummary, spreadText, valueText } from "@/lib/loan-maturities";
+import { amountText, filingSummary, listedAs, listingText, loanSourceUrl, LOANS_GONE_NOTE, LOANS_INVALID_FILTER, LOANS_READ_ERROR, maturityRange, maturityText, pageNumbers, parseLoanFilters, pikSummary, rateSourceUrl, rateText, sponsorSourceUrl, sponsorText, spreadSummary, spreadText, valueText } from "@/lib/loan-maturities";
 import { loanListSql } from "@/server/load-loan-maturities";
 
 const URL_TEST = "https://www.sec.gov/Archives/edgar/data/9999999901/000000000099000001/test-only.htm";
@@ -41,6 +41,7 @@ describe("Maturing loans", () => {
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByText("Date changed")).toBeTruthy();
     expect(screen.getByText(/Sponsor:/)).toHaveTextContent("Sponsor: Unknown");
+    expect(screen.queryByText(/Listed:/)).toBeNull();
     expect(screen.getByText("EUR 1,000")).toBeTruthy();
     // A closed row already carries the spread, PIK, and filing of its loan.
     expect(screen.getByText("See filing")).toBeTruthy();
@@ -219,6 +220,20 @@ describe("Maturing loans", () => {
     expect(sponsorText("NAMED", null)).toBe("Unknown");
     expect(sponsorSourceUrl("http://example.test/sponsor")).toBeNull();
     expect(loanListSql(parseLoanFilters({})!, 1)).toContain("registry.borrower_sponsor_read");
+  });
+
+  it("shows a reviewed listing and leaves an unreviewed borrower without a listing line", async () => {
+    mocks.executeSql.mockResolvedValue(body([{
+      ...GROUP,
+      listing_text: "TEST MARKET TESTX", listing_note: "TEST LISTING NOTE",
+      listing_url: "https://www.sec.gov/files/TEST-ONLY/listing.htm", listing_date: "2099-01-02",
+    }]));
+    await open();
+    expect(screen.getByText(/Listed:/)).toHaveTextContent("Listed: TEST MARKET TESTX");
+    expect(screen.getByRole("link", { name: "Listing source" }).getAttribute("href")).toBe("https://www.sec.gov/files/TEST-ONLY/listing.htm");
+    expect(screen.getByText(/TEST LISTING NOTE/)).toBeTruthy();
+    expect(listingText(null)).toBeNull();
+    expect(loanListSql(parseLoanFilters({})!, 1)).toContain("registry.borrower_listing_read");
   });
 
   it("keeps unknown values and refuses non-SEC links", () => {

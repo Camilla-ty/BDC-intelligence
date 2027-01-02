@@ -945,6 +945,31 @@ CREATE FUNCTION obs.cell_by_label(p_row_id bigint, p_label text) RETURNS text
   WHERE r.id = p_row_id
 $$;
 
+CREATE FUNCTION obs.check_borrower_listing() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM evidence.evidence e JOIN raw.artifact a ON a.id = e.artifact_id
+    WHERE e.id = NEW.evidence_id
+      AND a.source_type_code = 'SEC_FILING_DOCUMENT'
+      AND a.source_url = NEW.source_url
+      AND e.locator_type IN ('DOCUMENT', 'HTML_ANCHOR')
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = 'BDCI1',
+      MESSAGE = 'listing finding requires evidence on the stored filing named by source_url';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM ops.rule_version r
+    WHERE r.id = NEW.rule_version_id AND r.rule_code = 'review.borrower_listing'
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = 'BDCI1',
+      MESSAGE = 'listing finding requires rule review.borrower_listing';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
 CREATE FUNCTION obs.check_borrower_name_observation() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
@@ -6959,6 +6984,52 @@ CREATE TABLE identity."position" (
 
 COMMENT ON TABLE identity."position" IS 'Continuity of one registrant''s holding over time. registrant_id is the holder (the BDC), never the borrower.';
 
+CREATE TABLE obs.borrower_listing (
+    id bigint NOT NULL,
+    borrower_text text NOT NULL,
+    borrower_key text NOT NULL,
+    listed_name_raw text NOT NULL,
+    exchange_raw text NOT NULL,
+    symbol_raw text NOT NULL,
+    listing_text text NOT NULL,
+    status_note text,
+    quote_raw text NOT NULL,
+    source_url text NOT NULL,
+    source_date date,
+    resolution_state ref.resolution_state NOT NULL,
+    evidence_id bigint NOT NULL,
+    rule_version_id bigint NOT NULL,
+    run_id bigint NOT NULL,
+    supersedes_id bigint,
+    supersede_reason text,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT borrower_listing_borrower_key_check CHECK ((borrower_key <> ''::text)),
+    CONSTRAINT borrower_listing_borrower_text_check CHECK ((btrim(borrower_text) <> ''::text)),
+    CONSTRAINT borrower_listing_exchange CHECK ((POSITION((exchange_raw) IN (quote_raw)) > 0)),
+    CONSTRAINT borrower_listing_exchange_raw_check CHECK ((btrim(exchange_raw) <> ''::text)),
+    CONSTRAINT borrower_listing_key CHECK ((borrower_key = obs.loan_borrower_key(borrower_text))),
+    CONSTRAINT borrower_listing_listed_name_raw_check CHECK ((btrim(listed_name_raw) <> ''::text)),
+    CONSTRAINT borrower_listing_listing_text_check CHECK ((btrim(listing_text) <> ''::text)),
+    CONSTRAINT borrower_listing_not_self_superseding CHECK ((supersedes_id IS DISTINCT FROM id)),
+    CONSTRAINT borrower_listing_quote_raw_check CHECK ((btrim(quote_raw) <> ''::text)),
+    CONSTRAINT borrower_listing_resolution CHECK ((resolution_state = 'MATCHED'::ref.resolution_state)),
+    CONSTRAINT borrower_listing_source_url_check CHECK ((source_url ~ '^https://www\.sec\.gov/'::text)),
+    CONSTRAINT borrower_listing_status_note_check CHECK (((status_note IS NULL) OR (btrim(status_note) <> ''::text))),
+    CONSTRAINT borrower_listing_symbol CHECK (((POSITION((symbol_raw) IN (listing_text)) > 0) AND (POSITION((symbol_raw) IN (quote_raw)) > 0))),
+    CONSTRAINT borrower_listing_symbol_raw_check CHECK ((btrim(symbol_raw) <> ''::text))
+);
+
+COMMENT ON TABLE obs.borrower_listing IS 'Append-only. One reviewed listing for one printed borrower-name key. Not a legal entity and not a CIK. A missing current row shows no listing.';
+
+ALTER TABLE obs.borrower_listing ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME obs.borrower_listing_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
 CREATE TABLE obs.borrower_name_observation (
     id bigint NOT NULL,
     position_observation_id bigint NOT NULL,
@@ -7044,6 +7115,30 @@ ALTER TABLE obs.borrower_sponsor ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTIT
     NO MAXVALUE
     CACHE 1
 );
+
+CREATE VIEW obs.current_borrower_listing AS
+ SELECT id,
+    borrower_text,
+    borrower_key,
+    listed_name_raw,
+    exchange_raw,
+    symbol_raw,
+    listing_text,
+    status_note,
+    quote_raw,
+    source_url,
+    source_date,
+    resolution_state,
+    evidence_id,
+    rule_version_id,
+    run_id,
+    supersedes_id,
+    supersede_reason,
+    recorded_at
+   FROM obs.borrower_listing s
+  WHERE (NOT (EXISTS ( SELECT 1
+           FROM obs.borrower_listing n
+          WHERE (n.supersedes_id = s.id))));
 
 CREATE VIEW obs.current_borrower_name_observation AS
  SELECT id,
@@ -8525,6 +8620,14 @@ CREATE VIEW registry.bdc_report_edition_status AS
          LIMIT 1) csv ON (true));
 
 COMMENT ON VIEW registry.bdc_report_edition_status IS 'Each listed BDC Report CSV and whether its latest retrieval was LOADED, recorded as SCHEMA_DRIFT or NOT_IN_SCOPE, or not retrieved.';
+
+CREATE VIEW registry.borrower_listing_read AS
+ SELECT borrower_key,
+    listing_text,
+    status_note,
+    source_url,
+    (source_date)::text AS source_date
+   FROM obs.current_borrower_listing;
 
 CREATE TABLE registry.registrant_name_history_observation (
     id bigint NOT NULL,
@@ -11399,6 +11502,9 @@ ALTER TABLE ONLY identity.legal_entity
 ALTER TABLE ONLY identity."position"
     ADD CONSTRAINT position_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY obs.borrower_listing
+    ADD CONSTRAINT borrower_listing_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY obs.borrower_name_observation
     ADD CONSTRAINT borrower_name_observation_pkey PRIMARY KEY (id);
 
@@ -11742,6 +11848,10 @@ CREATE INDEX legal_entity_identifier_subject_idx ON identity.legal_entity_identi
 
 CREATE UNIQUE INDEX legal_entity_identifier_supersedes_once ON identity.legal_entity_identifier USING btree (supersedes_id) WHERE (supersedes_id IS NOT NULL);
 
+CREATE INDEX borrower_listing_subject_idx ON obs.borrower_listing USING btree (borrower_key);
+
+CREATE UNIQUE INDEX borrower_listing_supersedes_once ON obs.borrower_listing USING btree (supersedes_id) WHERE (supersedes_id IS NOT NULL);
+
 CREATE UNIQUE INDEX borrower_name_observation_filing_cell_root_uidx ON obs.borrower_name_observation USING btree (position_observation_id, evidence_id) WHERE ((name_source = 'FILING_CELL'::text) AND (supersedes_id IS NULL));
 
 COMMENT ON INDEX obs.borrower_name_observation_filing_cell_root_uidx IS 'One FILING_CELL root per position and evidence. A successor reuses that evidence and sets supersedes_id.';
@@ -11934,6 +12044,8 @@ CREATE TRIGGER check_supersession BEFORE INSERT ON identity.legal_entity_alias F
 
 CREATE TRIGGER check_supersession BEFORE INSERT ON identity.legal_entity_identifier FOR EACH ROW EXECUTE FUNCTION ops.check_supersession('legal_entity_id,scheme,relationship_role,raw_value', 'single_chain');
 
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.borrower_listing FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
+
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.borrower_name_observation FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
 
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.borrower_sponsor FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
@@ -11968,6 +12080,8 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.soi_row_classifica
 
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.soi_row_observation FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
 
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.borrower_listing FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
+
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.borrower_name_observation FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.borrower_sponsor FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
@@ -12001,6 +12115,8 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.position_observation_
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.soi_row_classification FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.soi_row_observation FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
+
+CREATE TRIGGER check_borrower_listing BEFORE INSERT ON obs.borrower_listing FOR EACH ROW EXECUTE FUNCTION obs.check_borrower_listing();
 
 CREATE TRIGGER check_borrower_name_observation BEFORE INSERT ON obs.borrower_name_observation FOR EACH ROW EXECUTE FUNCTION obs.check_borrower_name_observation();
 
@@ -12039,6 +12155,8 @@ CREATE CONSTRAINT TRIGGER check_soi_fact_group_shape AFTER INSERT ON obs.positio
 CREATE TRIGGER check_soi_row_classification BEFORE INSERT ON obs.soi_row_classification FOR EACH ROW EXECUTE FUNCTION obs.check_soi_row_classification();
 
 CREATE TRIGGER check_soi_row_observation BEFORE INSERT ON obs.soi_row_observation FOR EACH ROW EXECUTE FUNCTION obs.check_soi_row_observation();
+
+CREATE TRIGGER check_supersession BEFORE INSERT ON obs.borrower_listing FOR EACH ROW EXECUTE FUNCTION ops.check_supersession('borrower_key', 'single_chain');
 
 CREATE TRIGGER check_supersession BEFORE INSERT ON obs.borrower_name_observation FOR EACH ROW EXECUTE FUNCTION ops.check_supersession('position_observation_id,evidence_id,name_source,source_column_label,source_column_position', 'single_chain');
 
@@ -12511,6 +12629,18 @@ ALTER TABLE ONLY identity."position"
 
 ALTER TABLE ONLY identity."position"
     ADD CONSTRAINT position_run_id_fkey FOREIGN KEY (run_id) REFERENCES ops.run(id);
+
+ALTER TABLE ONLY obs.borrower_listing
+    ADD CONSTRAINT borrower_listing_evidence_id_fkey FOREIGN KEY (evidence_id) REFERENCES evidence.evidence(id);
+
+ALTER TABLE ONLY obs.borrower_listing
+    ADD CONSTRAINT borrower_listing_rule_version_id_fkey FOREIGN KEY (rule_version_id) REFERENCES ops.rule_version(id);
+
+ALTER TABLE ONLY obs.borrower_listing
+    ADD CONSTRAINT borrower_listing_run_id_fkey FOREIGN KEY (run_id) REFERENCES ops.run(id);
+
+ALTER TABLE ONLY obs.borrower_listing
+    ADD CONSTRAINT borrower_listing_supersedes_id_fkey FOREIGN KEY (supersedes_id) REFERENCES obs.borrower_listing(id);
 
 ALTER TABLE ONLY obs.borrower_name_observation
     ADD CONSTRAINT borrower_name_observation_evidence_id_fkey FOREIGN KEY (evidence_id) REFERENCES evidence.evidence(id);
@@ -13633,6 +13763,10 @@ GRANT USAGE ON SEQUENCE identity.legal_entity_alias_id_seq TO bdc_pipeline_write
 
 GRANT SELECT,INSERT ON TABLE identity."position" TO bdc_pipeline_writer;
 
+GRANT SELECT,INSERT ON TABLE obs.borrower_listing TO bdc_pipeline_writer;
+
+GRANT USAGE ON SEQUENCE obs.borrower_listing_id_seq TO bdc_pipeline_writer;
+
 GRANT SELECT,INSERT ON TABLE obs.borrower_name_observation TO bdc_pipeline_writer;
 
 GRANT USAGE ON SEQUENCE obs.borrower_name_observation_id_seq TO bdc_pipeline_writer;
@@ -13640,6 +13774,9 @@ GRANT USAGE ON SEQUENCE obs.borrower_name_observation_id_seq TO bdc_pipeline_wri
 GRANT SELECT,INSERT ON TABLE obs.borrower_sponsor TO bdc_pipeline_writer;
 
 GRANT USAGE ON SEQUENCE obs.borrower_sponsor_id_seq TO bdc_pipeline_writer;
+
+GRANT SELECT ON TABLE obs.current_borrower_listing TO bdc_pipeline_writer;
+GRANT SELECT ON TABLE obs.current_borrower_listing TO bdc_reader;
 
 GRANT SELECT ON TABLE obs.current_borrower_name_observation TO bdc_pipeline_writer;
 GRANT SELECT ON TABLE obs.current_borrower_name_observation TO bdc_reader;
@@ -13833,6 +13970,9 @@ GRANT USAGE ON SEQUENCE registry.bdc_report_edition_id_seq TO bdc_pipeline_write
 
 GRANT SELECT ON TABLE registry.bdc_report_edition_status TO bdc_pipeline_writer;
 GRANT SELECT ON TABLE registry.bdc_report_edition_status TO bdc_reader;
+
+GRANT SELECT ON TABLE registry.borrower_listing_read TO bdc_pipeline_writer;
+GRANT SELECT ON TABLE registry.borrower_listing_read TO bdc_reader;
 
 GRANT SELECT,INSERT ON TABLE registry.registrant_name_history_observation TO bdc_pipeline_writer;
 
