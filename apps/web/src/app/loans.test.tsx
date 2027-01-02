@@ -7,7 +7,7 @@ vi.mock("@/server/sql-text", () => ({ executeSql: mocks.executeSql }));
 vi.mock("@/server/auth/access", () => ({ requireAuthenticatedUser: mocks.requireAuthenticatedUser }));
 
 import LoansPage from "@/app/loans/page";
-import { amountText, filingSummary, loanSourceUrl, LOANS_GONE_NOTE, LOANS_INVALID_FILTER, LOANS_READ_ERROR, maturityRange, maturityText, pageNumbers, parseLoanFilters, pikSummary, spreadSummary, spreadText, valueText } from "@/lib/loan-maturities";
+import { amountText, filingSummary, loanSourceUrl, LOANS_GONE_NOTE, LOANS_INVALID_FILTER, LOANS_READ_ERROR, maturityRange, maturityText, pageNumbers, parseLoanFilters, pikSummary, rateSourceUrl, rateText, spreadSummary, spreadText, valueText } from "@/lib/loan-maturities";
 import { loanListSql } from "@/server/load-loan-maturities";
 
 const URL_TEST = "https://www.sec.gov/Archives/edgar/data/9999999901/000000000099000001/test-only.htm";
@@ -94,6 +94,25 @@ describe("Maturing loans", () => {
     fireEvent.click(screen.getByRole("button", { name: "TEST BORROWER A" }));
     expect(screen.getByText("Apr 2028 – Sep 2028")).toBeTruthy();
     expect(screen.getByText("All-in rate on 1 of 2 loans").className).not.toBe("sr-only");
+  });
+
+  it("shows one converted dollar total and keeps the printed amount and rate on the loan", async () => {
+    const converted = { converted_usd: "250", quote_basis: "UNITS_PER_USD", rate_raw: "4.0000", rate_date: "2099-09-30", rate_url: "https://www.federalreserve.gov/releases/h10/hist/test-only.htm" };
+    const cad = { ...ROW, principal_currency: "CAD", fair_value_currency: "USD", ...converted };
+    const usd = { ...ROW, id: "2", principal_currency: "USD", principal_amount: "50", fair_value_currency: "USD" };
+    mocks.executeSql.mockResolvedValue(body([{ ...GROUP, total_usd: "300", totals: [{ currency: "CAD", amount: "1000" }, { currency: "USD", amount: "50" }], loans: [cad, usd] }]));
+    await open();
+    expect(screen.getByText("≈ USD 300")).toBeTruthy();
+    expect(screen.getByText("Converted from CAD 1,000").className).toBe("sr-only");
+    expect(screen.queryByText("CAD 1,000")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "TEST BORROWER A" }));
+    const loans = within(screen.getByRole("rowgroup", { name: "Loans to TEST BORROWER A" }));
+    expect(loans.getByText("CAD 1,000")).toBeTruthy();
+    expect(loans.getByText(/≈ USD 250/)).toBeTruthy();
+    expect(loans.getAllByText(/≈/)).toHaveLength(1);
+    expect(loans.getByRole("link", { name: "4.0000 CAD per USD, 30 Sep 2099" }).getAttribute("href")).toBe(converted.rate_url);
+    expect(rateText("2.0000", "USD_PER_UNIT", "EUR", "2099-09-30")).toBe("2.0000 USD per EUR, 30 Sep 2099");
+    expect(rateSourceUrl("https://example.com/releases/h10/hist/test-only.htm")).toBeNull();
   });
 
   it("shows the range, every page number, and a disabled Previous on the first page", async () => {

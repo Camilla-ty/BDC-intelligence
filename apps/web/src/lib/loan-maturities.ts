@@ -8,7 +8,7 @@ export const LOANS_EMPTY = "No loan line matches these filters. A missing loan i
 export const LOANS_NOTE =
   "Dates and amounts are as printed in each BDC's latest loaded filing. Loans are grouped by printed borrower name, which is not a verified legal entity.";
 export const LOANS_TOTAL_NOTE =
-  "Borrower rows summarize the loans matching your filters. A * marks a note: hover over it or open the row to read it. Total principal is calculated here, and is Unknown when any of those loans has no single reported amount. Spread and PIK show the lowest and highest reported rate. Value is fair value as a percentage of principal, both as reported by the BDC and often rounded. It is not calculated when the two are in different currencies. Where the filing gives a full interest rate but no spread, that rate is shown and marked All-in rate. See filing means the loan has PIK but no separate spread is tagged. Non-accrual means the BDC marks the loan that way in its latest filing.";
+  "Borrower rows summarize the loans matching your filters. A * marks a note: hover over it or open the row to read it. Total principal is calculated here, and is Unknown when any of those loans has no single reported amount. Spread and PIK show the lowest and highest reported rate. Value is fair value as a percentage of principal, both as reported by the BDC and often rounded. Amounts in other currencies are converted to US dollars at the Federal Reserve rate for the filing date and marked ≈. The BDC may have used a slightly different rate. Without a stated currency nothing is converted. Where the filing gives a full interest rate but no spread, that rate is shown and marked All-in rate. See filing means the loan has PIK but no separate spread is tagged. Non-accrual means the BDC marks the loan that way in its latest filing.";
 export const LOANS_GONE_NOTE =
   "These lines were in the earlier filing but not the latest one. The loan may have been repaid, refinanced, sold, or renamed. Check before acting.";
 export const LOANS_CHANGED_NOTE =
@@ -41,6 +41,8 @@ export type LoanRow = {
   maturity: string;
   maturityNote: string | null;
   principal: string;
+  /** US dollar amount of a principal reported in another currency, with the rate used. */
+  converted: { amount: string; rate: string; url: string | null } | null;
   value: string;
   fairValue: string;
   spread: string;
@@ -121,6 +123,21 @@ export function amountText(state: string, amount: string | null, currency: strin
   const [whole, fraction] = amount.split(".");
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   return `${currency ?? "Currency unknown"} ${grouped}${fraction ? `.${fraction}` : ""}`;
+}
+
+export function convertedText(amount: string | null): string {
+  return `≈ ${amountText("REPORTED", amount, "USD")}`;
+}
+
+/** The published quote in its own direction, so it can be checked against the source page. */
+export function rateText(rate: string | null, basis: string | null, currency: string | null, date: string | null): string {
+  if (rate == null || currency == null || date == null || (basis !== "USD_PER_UNIT" && basis !== "UNITS_PER_USD")) return "Rate unknown";
+  const [year, month, day] = date.split("-").map(Number);
+  return `${rate} ${basis === "USD_PER_UNIT" ? `USD per ${currency}` : `${currency} per USD`}, ${maturityText(year, month, day)}`;
+}
+
+export function rateSourceUrl(url: string | null): string | null {
+  return url != null && /^https:\/\/www\.federalreserve\.gov\/releases\/h10\/hist\/[a-z0-9_-]+\.htm$/.test(url) ? url : null;
 }
 
 export function percentText(state: string, percent: string | null, absent: string): string {

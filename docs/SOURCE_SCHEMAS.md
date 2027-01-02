@@ -66,6 +66,7 @@ files), **Policy** (access rules).
 | S11 | EDGAR full index | https://www.sec.gov/Archives/edgar/full-index/ | Index files | Daily/quarterly (Documented, S9) | Filing lists by form, company, CIK | One row per filing | Quarter | CIK, accession path | Not needed while S3 and S5 suffice | Discovery | No (listed) | none |
 | S12 | XBRL company facts / frames APIs | https://data.sec.gov/api/xbrl/companyfacts/CIK##########.json | JSON | Real time | Entity-level XBRL facts | One file per CIK | Per fact | CIK | Entity-wide facts, not individual holdings | Discovery | No (listed) | none (documented in F16) |
 | S13 | Standard taxonomies | https://www.sec.gov/data-research/standard-taxonomies | Taxonomy packages | Annual | Tag definitions and labels | Per tag | Taxonomy year | Tag name + version | Not retrieved in this phase | Documentation | Reference only | none |
+| S14 | Federal Reserve H.10 daily rate history (not an SEC source) | See ADR 0025 | HTML | Weekly release | One published rate per business day and currency | One page per currency | From 2000 | Date | Quote direction differs by currency; `ND` means no data | Conversion only | Yes | none |
 
 NY Fed, FRED, and FINRA are not SEC sources and are out of scope for this document.
 

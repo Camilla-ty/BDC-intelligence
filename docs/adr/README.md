@@ -35,6 +35,7 @@ authentication, and similar) are recorded in the phase in which they are decided
 | [0021](0021-aug-2026-num-quoted-recovery-backfill.md) | One-time August 2026 NUM quoted-TSV recovery backfill | Accepted |
 | [0022](0022-num-currency-binding-v3.md) | NUM currency binding v3: unique-fact, dimension exclusions, and run checkpoints | Accepted |
 | [0024](0024-filing-loan-lines.md) | Loan lines and maturities read from filing tables | Accepted |
+| [0025](0025-exchange-rates.md) | US dollar amounts from Federal Reserve H.10 rates | Accepted |
 
 ## Template
 
