@@ -21,10 +21,10 @@ export function requireUserAgent(env = process.env) {
   return value;
 }
 
-export function isAllowedUrl(url) {
+export function isAllowedUrl(url, hosts = ALLOWED_HOSTS) {
   try {
     const u = new URL(url);
-    return u.protocol === "https:" && ALLOWED_HOSTS.has(u.hostname);
+    return u.protocol === "https:" && hosts.has(u.hostname);
   } catch {
     return false;
   }
@@ -34,7 +34,7 @@ const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function createSecClient({
   userAgent, fetchImpl = globalThis.fetch, sleep = defaultSleep, now = () => Date.now(),
-  minIntervalMs = MIN_INTERVAL_MS, maxRetries = MAX_RETRIES, backoffMs = RETRY_BACKOFF_MS,
+  minIntervalMs = MIN_INTERVAL_MS, maxRetries = MAX_RETRIES, backoffMs = RETRY_BACKOFF_MS, allowedHosts = ALLOWED_HOSTS,
 }) {
   if (!userAgent) throw new Error("a User-Agent is required");
   let lastRequestAt = -Infinity;
@@ -48,7 +48,7 @@ export function createSecClient({
   }
 
   async function get(url) {
-    if (!isAllowedUrl(url)) throw new Error(`refused: ${url} is not https on an allowed SEC host`);
+    if (!isAllowedUrl(url, allowedHosts)) throw new Error(`refused: ${url} is not https on an allowed SEC host`);
     for (let attempt = 0; ; attempt += 1) {
       await throttle();
       let response;
@@ -65,7 +65,7 @@ export function createSecClient({
         throw new Error(`request to ${url} failed after ${attempt + 1} attempt(s): ${error.message}`);
       }
       const finalUrl = response.url || url;
-      if (!isAllowedUrl(finalUrl)) throw new Error(`refused: ${url} redirected off the allowed SEC hosts`);
+      if (!isAllowedUrl(finalUrl, allowedHosts)) throw new Error(`refused: ${url} redirected off the allowed SEC hosts`);
       if (STOP_STATUSES.has(response.status)) throw new FairAccessStop(url, response.status);
       if (response.status >= 500 && attempt < maxRetries) {
         await sleep(backoffMs[Math.min(attempt, backoffMs.length - 1)]);

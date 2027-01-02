@@ -1067,6 +1067,22 @@ $$;
 
 COMMENT ON FUNCTION obs.check_borrower_name_successor() IS 'A successor must change the rule version, the extraction state, or the normalized text. raw_text may differ when the reason records a capture correction.';
 
+CREATE FUNCTION obs.check_exchange_rate() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM evidence.evidence e JOIN raw.artifact a ON a.id = e.artifact_id
+    WHERE e.id = NEW.evidence_id AND a.source_type_code = 'FRB_H10_HISTORY'
+      AND e.locator_type = 'HTML_ANCHOR' AND e.html_anchor = 'h10-date:' || NEW.rate_date_raw
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = 'BDCI1',
+      MESSAGE = 'exchange rate requires an h10-date anchor for its own date on an H.10 page';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
 CREATE FUNCTION obs.check_fact_group_member_evidence() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
@@ -5887,10 +5903,18 @@ CREATE TABLE raw.artifact (
     run_id bigint NOT NULL,
     recorded_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT artifact_byte_size_check CHECK ((byte_size >= 0)),
-    CONSTRAINT artifact_final_url_check CHECK ((final_url ~ '^https://(www|data|xbrl)\.sec\.gov/'::text)),
+    CONSTRAINT artifact_final_url_check CHECK (
+CASE
+    WHEN (source_type_code = 'FRB_H10_HISTORY'::text) THEN (final_url ~ '^https://www\.federalreserve\.gov/releases/h10/hist/'::text)
+    ELSE (final_url ~ '^https://(www|data|xbrl)\.sec\.gov/'::text)
+END),
     CONSTRAINT artifact_http_status_check CHECK (((http_status >= 100) AND (http_status <= 599))),
     CONSTRAINT artifact_sha256_check CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text)),
-    CONSTRAINT artifact_source_url_check CHECK ((source_url ~ '^https://(www|data|xbrl)\.sec\.gov/'::text)),
+    CONSTRAINT artifact_source_url_check CHECK (
+CASE
+    WHEN (source_type_code = 'FRB_H10_HISTORY'::text) THEN (source_url ~ '^https://www\.federalreserve\.gov/releases/h10/hist/'::text)
+    ELSE (source_url ~ '^https://(www|data|xbrl)\.sec\.gov/'::text)
+END),
     CONSTRAINT artifact_storage_key_check CHECK ((btrim(storage_key) <> ''::text))
 );
 
@@ -6962,6 +6986,52 @@ CREATE VIEW obs.current_borrower_name_observation AS
 
 COMMENT ON VIEW obs.current_borrower_name_observation IS 'The head of each borrower-name chain. One position may have several heads when its cells differ. A head is not a legal entity.';
 
+CREATE TABLE obs.exchange_rate (
+    id bigint NOT NULL,
+    currency text NOT NULL,
+    rate_date date NOT NULL,
+    rate_date_raw text NOT NULL,
+    quote_basis text NOT NULL,
+    quote_raw text NOT NULL,
+    rate_raw text NOT NULL,
+    rate numeric NOT NULL,
+    evidence_id bigint NOT NULL,
+    rule_version_id bigint NOT NULL,
+    run_id bigint NOT NULL,
+    supersedes_id bigint,
+    supersede_reason text,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT exchange_rate_check CHECK ((rate_date_raw = upper(to_char((rate_date)::timestamp with time zone, 'FMDD-MON-YY'::text)))),
+    CONSTRAINT exchange_rate_currency_check CHECK (((currency ~ '^[A-Z]{3}$'::text) AND (currency <> 'USD'::text))),
+    CONSTRAINT exchange_rate_matches_raw CHECK (((rate)::text = rate_raw)),
+    CONSTRAINT exchange_rate_not_self_superseding CHECK ((supersedes_id IS DISTINCT FROM id)),
+    CONSTRAINT exchange_rate_quote_basis_check CHECK ((quote_basis = ANY (ARRAY['USD_PER_UNIT'::text, 'UNITS_PER_USD'::text]))),
+    CONSTRAINT exchange_rate_quote_raw_check CHECK ((btrim(quote_raw) <> ''::text)),
+    CONSTRAINT exchange_rate_rate_check CHECK ((rate > (0)::numeric))
+);
+
+COMMENT ON TABLE obs.exchange_rate IS 'Append-only. One published H.10 daily rate. quote_basis follows the unit line printed on the page. A date printed as ND has no row.';
+
+CREATE VIEW obs.current_exchange_rate AS
+ SELECT id,
+    currency,
+    rate_date,
+    rate_date_raw,
+    quote_basis,
+    quote_raw,
+    rate_raw,
+    rate,
+    evidence_id,
+    rule_version_id,
+    run_id,
+    supersedes_id,
+    supersede_reason,
+    recorded_at
+   FROM obs.exchange_rate r
+  WHERE (NOT (EXISTS ( SELECT 1
+           FROM obs.exchange_rate s
+          WHERE (s.supersedes_id = r.id))));
+
 CREATE TABLE obs.filing_loan_line (
     id bigint NOT NULL,
     filing_id bigint NOT NULL,
@@ -7298,6 +7368,15 @@ CREATE VIEW obs.current_soi_row_classification AS
   WHERE (NOT (EXISTS ( SELECT 1
            FROM obs.soi_row_classification s
           WHERE (s.supersedes_id = c.id))));
+
+ALTER TABLE obs.exchange_rate ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME obs.exchange_rate_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
 
 CREATE TABLE ref.field_definition (
     field_code text NOT NULL,
@@ -8814,6 +8893,43 @@ ALTER TABLE registry.filing_relationship_decision ALTER COLUMN id ADD GENERATED 
     NO MAXVALUE
     CACHE 1
 );
+
+CREATE VIEW registry.loan_line_usd AS
+ SELECT l.id AS line_id,
+        CASE r.quote_basis
+            WHEN 'USD_PER_UNIT'::text THEN (l.principal_amount * r.rate)
+            WHEN 'UNITS_PER_USD'::text THEN (l.principal_amount / r.rate)
+            ELSE NULL::numeric
+        END AS principal_usd,
+    r.currency,
+    r.quote_basis,
+    r.rate_raw,
+    r.rate_date,
+    a.source_url AS rate_url
+   FROM (((obs.current_filing_loan_line l
+     CROSS JOIN LATERAL ( SELECT x.id,
+            x.currency,
+            x.rate_date,
+            x.rate_date_raw,
+            x.quote_basis,
+            x.quote_raw,
+            x.rate_raw,
+            x.rate,
+            x.evidence_id,
+            x.rule_version_id,
+            x.run_id,
+            x.supersedes_id,
+            x.supersede_reason,
+            x.recorded_at
+           FROM obs.current_exchange_rate x
+          WHERE ((x.currency = l.principal_currency) AND (x.rate_date <= l.report_date) AND (x.rate_date > (l.report_date - 7)))
+          ORDER BY x.rate_date DESC
+         LIMIT 1) r)
+     JOIN evidence.evidence e ON ((e.id = r.evidence_id)))
+     JOIN raw.artifact a ON ((a.id = e.artifact_id)))
+  WHERE ((l.principal_state = 'REPORTED'::text) AND (l.principal_amount IS NOT NULL) AND (l.principal_currency <> 'USD'::text));
+
+COMMENT ON VIEW registry.loan_line_usd IS 'Derived. US dollar amount of a reported non-dollar principal. A line without a stated currency or a published rate has no row; that is unknown, not zero.';
 
 CREATE VIEW registry.loan_maturity_list AS
  WITH loaded AS MATERIALIZED (
@@ -11174,6 +11290,9 @@ ALTER TABLE ONLY identity."position"
 ALTER TABLE ONLY obs.borrower_name_observation
     ADD CONSTRAINT borrower_name_observation_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY obs.exchange_rate
+    ADD CONSTRAINT exchange_rate_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY obs.field_value_corroboration
     ADD CONSTRAINT field_value_corroboration_pkey PRIMARY KEY (id);
 
@@ -11516,6 +11635,10 @@ CREATE INDEX borrower_name_observation_subject_idx ON obs.borrower_name_observat
 
 CREATE UNIQUE INDEX borrower_name_observation_supersedes_once ON obs.borrower_name_observation USING btree (supersedes_id) WHERE (supersedes_id IS NOT NULL);
 
+CREATE INDEX exchange_rate_subject_idx ON obs.exchange_rate USING btree (currency, rate_date);
+
+CREATE UNIQUE INDEX exchange_rate_supersedes_once ON obs.exchange_rate USING btree (supersedes_id) WHERE (supersedes_id IS NOT NULL);
+
 CREATE UNIQUE INDEX field_value_currency_exclusion_once ON obs.field_value_currency_exclusion USING btree (field_value_id, rule_version_id, reason, COALESCE(num_fact_observation_id, (0)::bigint), COALESCE(num_axis, ''::text));
 
 CREATE INDEX filing_loan_line_subject_idx ON obs.filing_loan_line USING btree (filing_id, filing_context_id);
@@ -11694,6 +11817,8 @@ CREATE TRIGGER check_supersession BEFORE INSERT ON identity.legal_entity_identif
 
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.borrower_name_observation FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
 
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.exchange_rate FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
+
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.field_value_corroboration FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
 
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.field_value_currency_exclusion FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
@@ -11723,6 +11848,8 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.soi_row_classifica
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.soi_row_observation FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.borrower_name_observation FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.exchange_rate FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.field_value_corroboration FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
 
@@ -11756,6 +11883,8 @@ CREATE TRIGGER check_borrower_name_observation BEFORE INSERT ON obs.borrower_nam
 
 CREATE TRIGGER check_borrower_name_successor BEFORE INSERT ON obs.borrower_name_observation FOR EACH ROW EXECUTE FUNCTION obs.check_borrower_name_successor();
 
+CREATE TRIGGER check_exchange_rate BEFORE INSERT ON obs.exchange_rate FOR EACH ROW EXECUTE FUNCTION obs.check_exchange_rate();
+
 CREATE TRIGGER check_fact_group_member_evidence BEFORE INSERT ON obs.position_observation_group_member FOR EACH ROW EXECUTE FUNCTION obs.check_fact_group_member_evidence();
 
 CREATE TRIGGER check_field_value_corroboration BEFORE INSERT ON obs.field_value_corroboration FOR EACH ROW EXECUTE FUNCTION obs.check_field_value_corroboration();
@@ -11787,6 +11916,8 @@ CREATE TRIGGER check_soi_row_classification BEFORE INSERT ON obs.soi_row_classif
 CREATE TRIGGER check_soi_row_observation BEFORE INSERT ON obs.soi_row_observation FOR EACH ROW EXECUTE FUNCTION obs.check_soi_row_observation();
 
 CREATE TRIGGER check_supersession BEFORE INSERT ON obs.borrower_name_observation FOR EACH ROW EXECUTE FUNCTION ops.check_supersession('position_observation_id,evidence_id,name_source,source_column_label,source_column_position', 'single_chain');
+
+CREATE TRIGGER check_supersession BEFORE INSERT ON obs.exchange_rate FOR EACH ROW EXECUTE FUNCTION ops.check_supersession('currency, rate_date', 'single_chain');
 
 CREATE TRIGGER check_supersession BEFORE INSERT ON obs.filing_loan_line FOR EACH ROW EXECUTE FUNCTION ops.check_supersession('filing_id, filing_context_id', 'single_chain');
 
@@ -12268,6 +12399,18 @@ ALTER TABLE ONLY obs.borrower_name_observation
 
 ALTER TABLE ONLY obs.borrower_name_observation
     ADD CONSTRAINT borrower_name_observation_supersedes_id_fkey FOREIGN KEY (supersedes_id) REFERENCES obs.borrower_name_observation(id);
+
+ALTER TABLE ONLY obs.exchange_rate
+    ADD CONSTRAINT exchange_rate_evidence_id_fkey FOREIGN KEY (evidence_id) REFERENCES evidence.evidence(id);
+
+ALTER TABLE ONLY obs.exchange_rate
+    ADD CONSTRAINT exchange_rate_rule_version_id_fkey FOREIGN KEY (rule_version_id) REFERENCES ops.rule_version(id);
+
+ALTER TABLE ONLY obs.exchange_rate
+    ADD CONSTRAINT exchange_rate_run_id_fkey FOREIGN KEY (run_id) REFERENCES ops.run(id);
+
+ALTER TABLE ONLY obs.exchange_rate
+    ADD CONSTRAINT exchange_rate_supersedes_id_fkey FOREIGN KEY (supersedes_id) REFERENCES obs.exchange_rate(id);
 
 ALTER TABLE ONLY obs.field_value_corroboration
     ADD CONSTRAINT field_value_corroboration_field_value_id_fkey FOREIGN KEY (field_value_id) REFERENCES obs.position_field_value(id);
@@ -13355,6 +13498,11 @@ GRANT USAGE ON SEQUENCE obs.borrower_name_observation_id_seq TO bdc_pipeline_wri
 GRANT SELECT ON TABLE obs.current_borrower_name_observation TO bdc_pipeline_writer;
 GRANT SELECT ON TABLE obs.current_borrower_name_observation TO bdc_reader;
 
+GRANT SELECT,INSERT ON TABLE obs.exchange_rate TO bdc_pipeline_writer;
+
+GRANT SELECT ON TABLE obs.current_exchange_rate TO bdc_pipeline_writer;
+GRANT SELECT ON TABLE obs.current_exchange_rate TO bdc_reader;
+
 GRANT SELECT,INSERT ON TABLE obs.filing_loan_line TO bdc_pipeline_writer;
 
 GRANT SELECT ON TABLE obs.current_filing_loan_line TO bdc_pipeline_writer;
@@ -13380,6 +13528,8 @@ GRANT SELECT,INSERT ON TABLE obs.soi_row_classification TO bdc_pipeline_writer;
 
 GRANT SELECT ON TABLE obs.current_soi_row_classification TO bdc_pipeline_writer;
 GRANT SELECT ON TABLE obs.current_soi_row_classification TO bdc_reader;
+
+GRANT USAGE ON SEQUENCE obs.exchange_rate_id_seq TO bdc_pipeline_writer;
 
 GRANT SELECT ON TABLE ref.field_definition TO bdc_pipeline_writer;
 
@@ -13592,6 +13742,9 @@ GRANT USAGE ON SEQUENCE registry.filing_id_seq TO bdc_pipeline_writer;
 GRANT USAGE ON SEQUENCE registry.filing_registrant_link_id_seq TO bdc_pipeline_writer;
 
 GRANT USAGE ON SEQUENCE registry.filing_relationship_decision_id_seq TO bdc_pipeline_writer;
+
+GRANT SELECT ON TABLE registry.loan_line_usd TO bdc_pipeline_writer;
+GRANT SELECT ON TABLE registry.loan_line_usd TO bdc_reader;
 
 GRANT SELECT ON TABLE registry.loan_maturity_list TO bdc_pipeline_writer;
 GRANT SELECT ON TABLE registry.loan_maturity_list TO bdc_reader;

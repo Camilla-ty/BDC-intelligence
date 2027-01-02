@@ -59,7 +59,16 @@ function LoanLine({ loan }: { loan: LoanRow }) {
         <StateText text={loan.maturity} />
         {loan.maturityNote ? <span className={NOTE}>{loan.maturityNote}</span> : null}
       </td>
-      <td data-label="Principal" className={NUMBER}><StateText text={loan.principal} /></td>
+      <td data-label="Principal" className={NUMBER}>
+        <StateText text={loan.principal} />
+        {loan.converted ? (
+          <span className={NOTE}>
+            {loan.converted.amount}
+            <br />
+            {loan.converted.url ? <a href={loan.converted.url} target="_blank" rel="noreferrer" title="Federal Reserve H.10 rates" className="text-accent">{loan.converted.rate}</a> : loan.converted.rate}
+          </span>
+        ) : null}
+      </td>
       <td data-label="Value" title={`Fair value: ${loan.fairValue}`} className={NUMBER}><RateText text={loan.value} /></td>
       <td data-label="Spread" className={NUMBER}>
         <RateText text={loan.spread} />

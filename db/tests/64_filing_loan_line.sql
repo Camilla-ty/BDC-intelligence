@@ -142,3 +142,43 @@ SELECT pg_temp.expect_error('a second head for one context is rejected', 'BDCS1'
 SELECT pg_temp.check('the application role can read the list and not write lines',
   has_table_privilege('bdc_reader', 'registry.loan_maturity_list', 'SELECT')
   AND NOT has_table_privilege('bdc_reader', 'obs.filing_loan_line', 'INSERT'));
+
+-- Exchange rates (ADR 0025). Fake rates: 2 dollars per euro, 4 Canadian dollars per dollar.
+CREATE FUNCTION pg_temp.fx_page(p_url text, p_type text DEFAULT 'FRB_H10_HISTORY') RETURNS bigint LANGUAGE sql AS $$
+  INSERT INTO raw.artifact (source_url, final_url, source_type_code, http_status, byte_size, sha256, retrieved_at, storage_key, run_id)
+  VALUES (p_url, p_url, p_type, 200, 1, repeat('5', 64), '2099-12-01T00:00:00Z', 'test-only/fx', pg_temp.fx('run')) RETURNING id
+$$;
+CREATE FUNCTION pg_temp.fx_rate(p_currency text, p_date date, p_basis text, p_rate text, p_anchor text DEFAULT NULL) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE e bigint; n bigint; d text := upper(to_char(p_date, 'FMDD-MON-YY'));
+BEGIN
+  INSERT INTO evidence.evidence (evidence_level, artifact_id, locator_type, html_anchor, run_id)
+  VALUES ('REGISTRY', pg_temp.fx('fx_page'), 'HTML_ANCHOR', 'h10-date:' || coalesce(p_anchor, d), pg_temp.fx('run')) RETURNING id INTO e;
+  INSERT INTO obs.exchange_rate (currency, rate_date, rate_date_raw, quote_basis, quote_raw, rate_raw, rate, evidence_id, rule_version_id, run_id)
+  VALUES (p_currency, p_date, d, p_basis, 'TEST QUOTE', p_rate, p_rate::numeric, e, pg_temp.fx('r_project'), pg_temp.fx('run')) RETURNING id INTO n;
+  RETURN n;
+END $$;
+CREATE FUNCTION pg_temp.usd_of(p_context text) RETURNS numeric LANGUAGE sql AS $$
+  SELECT u.principal_usd FROM registry.loan_line_usd u JOIN registry.loan_maturity_list l USING (line_id)
+  WHERE l.filing_context_id = p_context AND l.listing_state = 'CURRENT'
+$$;
+SELECT pg_temp.put('fx_page', pg_temp.fx_page('https://www.federalreserve.gov/releases/h10/hist/test-only.htm'));
+SELECT pg_temp.signals('n-a', 100, 'CAD', 25, 'NOT_MARKED');
+SELECT pg_temp.signals('n-e', 100, NULL, 25, 'NOT_MARKED');
+SELECT pg_temp.fx_rate('EUR', '2099-10-01', 'USD_PER_UNIT', '9.0000');
+SELECT pg_temp.fx_rate('EUR', '2099-09-23', 'USD_PER_UNIT', '9.0000');
+SELECT pg_temp.check('a later or week-old rate is not used', pg_temp.usd_of('n-g') IS NULL);
+SELECT pg_temp.fx_rate('EUR', '2099-09-29', 'USD_PER_UNIT', '2.0000');
+SELECT pg_temp.fx_rate('CAD', '2099-09-30', 'UNITS_PER_USD', '4.0000');
+SELECT pg_temp.check('each quote direction converts the right way', pg_temp.usd_of('n-g') = 200 AND pg_temp.usd_of('n-a') = 25);
+SELECT pg_temp.check('dollars and an unknown currency are not converted', pg_temp.usd_of('n-b') IS NULL AND pg_temp.usd_of('n-e') IS NULL);
+SELECT pg_temp.check('the reported currencies still differ in the list', (
+  SELECT bool_and(value_state = 'CURRENCY_DIFFERS') FROM registry.loan_maturity_list WHERE filing_context_id IN ('n-a', 'n-g')));
+SELECT pg_temp.expect_error('a rate needs the anchor of its own date', 'BDCI1', ARRAY[
+  $$SELECT pg_temp.fx_rate('SEK', '2099-09-30', 'UNITS_PER_USD', '4.0000', '29-SEP-99')$$]);
+SELECT pg_temp.expect_error('a second head for one currency and date is rejected', 'BDCS1', ARRAY[
+  $$SELECT pg_temp.fx_rate('CAD', '2099-09-30', 'UNITS_PER_USD', '5.0000')$$]);
+SELECT pg_temp.expect_error('each source type keeps its own host', '23514', ARRAY[
+  $$SELECT pg_temp.fx_page('https://www.federalreserve.gov/releases/h10/hist/test-only-2.htm', 'SEC_FILING_DOCUMENT')$$,
+  $$SELECT pg_temp.fx_page('https://www.sec.gov/test-only.htm')$$]);
+SELECT pg_temp.check('the application role reads converted amounts and cannot write rates',
+  has_table_privilege('bdc_reader', 'registry.loan_line_usd', 'SELECT') AND NOT has_table_privilege('bdc_reader', 'obs.exchange_rate', 'INSERT'));

@@ -38,7 +38,7 @@ them. The filing's schedule of investments is inline XBRL: each printed row carr
   by `ix:relationship` to a fact of that loan (`docs/SOURCE_SCHEMAS.md` 8.1). A filing without that
   footnote gives `UNAVAILABLE`, which is not the same as accruing.
 - Value is reported fair value divided by reported principal, computed in SQL and rounded to a whole
-  percent. It is not computed across two currencies, without a balance, or with a missing input.
+  percent. Across two currencies it uses the converted principal of ADR 0025. It is not computed without a balance, or with a missing input.
 - When no spread is tagged but a full interest rate is, the page shows that rate as "All-in rate". It is
   not called fixed, because no tag says so.
 - When the printed row shows another currency than the tag, the printed currency is used and the tag is

@@ -1,5 +1,5 @@
 import {
-  amountText, filingSummary, loanSourceUrl, loanText, LOANS_PAGE_SIZE, LOANS_READ_ERROR, maturityNote, maturityText, percentText, pikNote, valueText,
+  amountText, convertedText, filingSummary, rateSourceUrl, rateText, loanSourceUrl, loanText, LOANS_PAGE_SIZE, LOANS_READ_ERROR, maturityNote, maturityText, percentText, pikNote, valueText,
   pikSummary, spreadSummary, spreadText, type Lender, type LoanCoverage, type LoanFilters, type LoanGroup, type LoanRow,
 } from "@/lib/loan-maturities";
 import { requireAuthenticatedUser } from "@/server/auth/access";
@@ -35,18 +35,28 @@ export function loanListSql(filters: LoanFilters, page: number): string {
   const offset = (Number.isSafeInteger(page) && page >= 1 ? page - 1 : 0) * LOANS_PAGE_SIZE;
   return `SET ROLE bdc_reader;
 SET statement_timeout = '30s';
-WITH base AS MATERIALIZED (SELECT * FROM registry.loan_maturity_list),
+WITH base AS MATERIALIZED (
+  SELECT m.*, u.principal_usd AS converted_usd, u.quote_basis, u.rate_raw, u.rate_date, u.rate_url,
+         CASE WHEN m.principal_currency = 'USD' THEN m.principal_amount ELSE u.principal_usd END AS usd_amount
+  FROM registry.loan_maturity_list m LEFT JOIN registry.loan_line_usd u USING (line_id)),
 hits AS MATERIALIZED (
   SELECT l.*, obs.printed_text_key(l.borrower_text) AS k,
          l.maturity_year * 10000 + l.maturity_month * 100 + COALESCE(l.maturity_day, 99) AS due,
-         COALESCE(l.principal_state = 'REPORTED' AND l.principal_amount IS NOT NULL, false) AS has_amount
+         COALESCE(l.principal_state = 'REPORTED' AND l.principal_amount IS NOT NULL, false) AS has_amount,
+         -- Fair value is compared with principal in its own currency, converted only when that is US dollars.
+         CASE WHEN l.value_state = 'CURRENCY_DIFFERS' AND l.fair_value_currency = 'USD' THEN l.converted_usd
+              WHEN l.value_state <> 'CURRENCY_DIFFERS' THEN l.principal_amount END AS basis,
+         CASE WHEN l.value_state = 'CURRENCY_DIFFERS' AND l.fair_value_currency = 'USD' AND l.converted_usd IS NOT NULL
+              THEN CASE WHEN l.converted_usd = 0 THEN 'NO_BALANCE' ELSE 'COMPUTED' END ELSE l.value_state END AS shown_state
   FROM base l WHERE ${where.join(" AND ")}),
 grp AS MATERIALIZED (
   SELECT k, min(due) AS due, min(borrower_text) AS name, count(*) FILTER (WHERE NOT has_amount) AS missing,
-         CASE WHEN bool_or(value_state = 'UNKNOWN') THEN 'UNKNOWN'
-              WHEN bool_or(value_state = 'CURRENCY_DIFFERS') OR count(DISTINCT principal_currency) > 1 THEN 'CURRENCY_DIFFERS'
-              WHEN sum(principal_amount) = 0 THEN 'NO_BALANCE' ELSE 'COMPUTED' END AS value_state,
-         round(100 * sum(fair_value_amount) / NULLIF(sum(principal_amount), 0))::text AS value_percent,
+         CASE WHEN bool_or(shown_state = 'UNKNOWN') THEN 'UNKNOWN'
+              WHEN bool_or(shown_state = 'CURRENCY_DIFFERS') OR count(DISTINCT fair_value_currency) > 1 THEN 'CURRENCY_DIFFERS'
+              WHEN sum(basis) = 0 THEN 'NO_BALANCE' ELSE 'COMPUTED' END AS value_state,
+         round(100 * sum(fair_value_amount) / NULLIF(sum(basis), 0))::text AS value_percent,
+         -- One dollar total, only when a loan was converted and every loan has a dollar amount.
+         CASE WHEN bool_or(converted_usd IS NOT NULL) AND bool_and(usd_amount IS NOT NULL) THEN round(sum(usd_amount))::text END AS total_usd,
          bool_or(COALESCE(maturity_change IN ('LATER', 'EARLIER'), false)) AS changed
   FROM hits GROUP BY k),
 shown AS MATERIALIZED (
@@ -59,7 +69,8 @@ loan AS (
            'maturity_year', maturity_year, 'maturity_month', maturity_month, 'maturity_day', maturity_day,
            'maturity_change', maturity_change, 'prior_maturity_raw', prior_maturity_raw,
            'principal_state', principal_state, 'principal_amount', principal_amount::text, 'principal_currency', principal_currency,
-           'value_state', value_state, 'value_percent', round(100 * fair_value_amount / NULLIF(principal_amount, 0))::text,
+           'value_state', shown_state, 'value_percent', round(100 * fair_value_amount / NULLIF(basis, 0))::text,
+           'converted_usd', round(converted_usd)::text, 'quote_basis', quote_basis, 'rate_raw', rate_raw, 'rate_date', rate_date::text, 'rate_url', rate_url,
            'fair_value_state', fair_value_state, 'fair_value_amount', fair_value_amount::text, 'fair_value_currency', fair_value_currency,
            'accrual_state', accrual_state, 'interest_rate_state', interest_rate_state, 'interest_rate_percent', trim_scale(interest_rate * 100)::text,
            'spread_state', spread_state, 'spread_percent', trim_scale(spread_rate * 100)::text,
@@ -86,7 +97,7 @@ SELECT jsonb_build_object(
                 THEN count(*) FILTER (WHERE accrual_state = 'NON_ACCRUAL') END AS non_accrual
     FROM base WHERE listing_state = 'CURRENT' GROUP BY registrant_cik) c), '[]'::jsonb),
   'groups', COALESCE((SELECT jsonb_agg(jsonb_build_object(
-      'borrower', s.name, 'missing', s.missing, 'value_state', s.value_state, 'value_percent', s.value_percent, 'changed', s.changed,
+      'borrower', s.name, 'missing', s.missing, 'value_state', s.value_state, 'value_percent', s.value_percent, 'changed', s.changed, 'total_usd', s.total_usd,
       'totals', COALESCE(t.totals, '[]'::jsonb), 'loans', l.loans) ORDER BY s.ord)
     FROM shown s JOIN loan l ON l.k = s.k LEFT JOIN total t ON t.k = s.k), '[]'::jsonb)
 );
@@ -113,6 +124,11 @@ function rowFrom(row: Json, tickers: Json): LoanRow | null {
     maturity: maturityText(whole(row.maturity_year), whole(row.maturity_month), whole(row.maturity_day)),
     maturityNote: maturityNote(text(row.maturity_change) ?? "", text(row.prior_maturity_raw)),
     principal: amountText(text(row.principal_state) ?? "", text(row.principal_amount), text(row.principal_currency)),
+    converted: text(row.converted_usd) == null ? null : {
+      amount: convertedText(text(row.converted_usd)),
+      rate: rateText(text(row.rate_raw), text(row.quote_basis), text(row.principal_currency), text(row.rate_date)),
+      url: rateSourceUrl(text(row.rate_url)),
+    },
     value: valueText(text(row.value_state), text(row.value_percent)),
     fairValue: amountText(text(row.fair_value_state) ?? "", text(row.fair_value_amount), text(row.fair_value_currency)),
     allIn,
@@ -138,14 +154,17 @@ function groupFrom(group: Json, tickers: Json): LoanGroup | null {
   if (loans.length === 0) return null;
   const lenders = new Map<string, Lender>(loans.map((loan) => [loan.lender.name, loan.lender]));
   const last = loans[loans.length - 1].maturity;
+  const totals = (group.totals as Json[]).map((item) => ({ currency: text(item.currency), amount: amountText("REPORTED", text(item.amount), text(item.currency)) }));
+  const totalUsd = missing > 0 ? null : text(group.total_usd);
   return {
     id: loans[0].id,
     borrower,
     maturity: loans[0].maturity,
     lastMaturity: last === loans[0].maturity ? null : last,
     lenders: [...lenders.values()].sort((a, b) => (a.label < b.label ? -1 : 1)),
-    totals: missing > 0 ? ["Unknown"] : (group.totals as Json[]).map((item) => amountText("REPORTED", text(item.amount), text(item.currency))),
-    totalNote: missing > 0 ? `No single amount on ${missing} of ${loans.length} loans` : null,
+    totals: missing > 0 ? ["Unknown"] : totalUsd != null ? [convertedText(totalUsd)] : totals.map((item) => item.amount),
+    totalNote: missing > 0 ? `No single amount on ${missing} of ${loans.length} loans`
+      : totalUsd != null ? `Converted from ${totals.filter((item) => item.currency !== "USD").map((item) => item.amount).join(" and ")}` : null,
     spread: spreadSummary(loans),
     pik: pikSummary(loans.map((loan) => loan.pik)),
     filing: filingSummary(loans),

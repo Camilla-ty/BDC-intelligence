@@ -555,3 +555,8 @@ the printed currency, or NULL when the row prints none or two (rule version 3).
 `registry.loan_maturity_list` is the latest loaded filing per BDC compared with the one before it by
 printed name. It is not instrument continuity. `LINE_NOT_IN_LATEST` and `BORROWER_NOT_IN_LATEST`
 are not repayments.
+
+`obs.exchange_rate` is append-only: one published Federal Reserve H.10 rate per currency and day (ADR 0025).
+`registry.loan_line_usd` derives the US dollar amount of a non-dollar principal. A line without a stated
+currency or a published rate has no row, which is unknown and not zero. `value_state` in
+`registry.loan_maturity_list` still compares the reported currencies.
