@@ -135,6 +135,12 @@ export function LoanGroupTable({ groups }: { groups: LoanGroup[] }) {
                         <span className={ALERT}>Non-accrual{group.nonAccrual < group.loans.length ? ` ${group.nonAccrual} of ${group.loans.length}` : ""}</span>
                       ) : null}
                     </span>
+                    <span className={`${NOTE} pl-5`}>
+                      Sponsor: <StateText text={group.sponsor.text} />
+                      {group.sponsor.url ? <> · <a href={group.sponsor.url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} className="text-accent">Source</a></> : null}
+                      {group.sponsor.date ? ` · ${group.sponsor.date}` : null}
+                      {group.sponsor.note ? ` · ${group.sponsor.note}` : null}
+                    </span>
                   </td>
                   <td data-label="Loans" className={NUMBER}>{group.loans.length}</td>
                   <td data-label="Lender" className={CELL}>

@@ -53,4 +53,4 @@ them. The filing's schedule of investments is inline XBRL: each printed row carr
 - BDCs without tagged maturities can be listed, with a link to the printed row.
 - A filing whose rows carry no context, or whose heading is not a known Maturity heading, gives
   `UNAVAILABLE` dates. Each new BDC needs its coverage checked before it is shown.
-- OPEN QUESTION: matching one borrower across BDCs, and sponsor ownership, are not part of this.
+- OPEN QUESTION: matching one borrower across BDCs is not part of this. A reviewed sponsor finding is ADR 0026.

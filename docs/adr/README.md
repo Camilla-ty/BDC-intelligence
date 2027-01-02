@@ -36,6 +36,7 @@ authentication, and similar) are recorded in the phase in which they are decided
 | [0022](0022-num-currency-binding-v3.md) | NUM currency binding v3: unique-fact, dimension exclusions, and run checkpoints | Accepted |
 | [0024](0024-filing-loan-lines.md) | Loan lines and maturities read from filing tables | Accepted |
 | [0025](0025-exchange-rates.md) | US dollar amounts from Federal Reserve H.10 rates | Accepted |
+| [0026](0026-reviewed-borrower-sponsor.md) | Reviewed sponsor findings on the loan list | Accepted |
 
 ## Template
 

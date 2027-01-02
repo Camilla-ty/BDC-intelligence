@@ -7,7 +7,7 @@ vi.mock("@/server/sql-text", () => ({ executeSql: mocks.executeSql }));
 vi.mock("@/server/auth/access", () => ({ requireAuthenticatedUser: mocks.requireAuthenticatedUser }));
 
 import LoansPage from "@/app/loans/page";
-import { amountText, filingSummary, listedAs, loanSourceUrl, LOANS_GONE_NOTE, LOANS_INVALID_FILTER, LOANS_READ_ERROR, maturityRange, maturityText, pageNumbers, parseLoanFilters, pikSummary, rateSourceUrl, rateText, spreadSummary, spreadText, valueText } from "@/lib/loan-maturities";
+import { amountText, filingSummary, listedAs, loanSourceUrl, LOANS_GONE_NOTE, LOANS_INVALID_FILTER, LOANS_READ_ERROR, maturityRange, maturityText, pageNumbers, parseLoanFilters, pikSummary, rateSourceUrl, rateText, sponsorSourceUrl, sponsorText, spreadSummary, spreadText, valueText } from "@/lib/loan-maturities";
 import { loanListSql } from "@/server/load-loan-maturities";
 
 const URL_TEST = "https://www.sec.gov/Archives/edgar/data/9999999901/000000000099000001/test-only.htm";
@@ -40,6 +40,7 @@ describe("Maturing loans", () => {
     const button = screen.getByRole("button", { name: "TEST BORROWER A" });
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByText("Date changed")).toBeTruthy();
+    expect(screen.getByText(/Sponsor:/)).toHaveTextContent("Sponsor: Unknown");
     expect(screen.getByText("EUR 1,000")).toBeTruthy();
     // A closed row already carries the spread, PIK, and filing of its loan.
     expect(screen.getByText("See filing")).toBeTruthy();
@@ -200,6 +201,24 @@ describe("Maturing loans", () => {
     expect(filingSummary([loan(`${URL_TEST}#f-1`), loan(`${URL_TEST}#f-2`)])).toEqual({ text: "2099-09-30", url: URL_TEST, note: null });
     expect(filingSummary([loan(`${URL_TEST}#f-1`), loan(`${URL_TEST}x#f-1`)])).toEqual({ text: "2099-09-30", url: null, note: "2 filings" });
     expect(filingSummary([loan(null)]).text).toBe("Unavailable");
+  });
+
+  it("shows a reviewed sponsor and keeps a missing review Unknown", async () => {
+    mocks.executeSql.mockResolvedValue(body([{
+      ...GROUP,
+      sponsor_state: "NAMED", sponsor_text: "TEST SPONSOR A", sponsor_note: "TEST NOTE",
+      sponsor_url: "https://example.test/sponsor", sponsor_date: "2099-01-02",
+    }]));
+    await open();
+    expect(screen.getByText("TEST SPONSOR A")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Source" }).getAttribute("href")).toBe("https://example.test/sponsor");
+    expect(screen.getByText(/TEST NOTE/)).toBeTruthy();
+    expect(sponsorText(null, null)).toBe("Unknown");
+    expect(sponsorText("NOT_FOUND", null)).toBe("Not found");
+    expect(sponsorText("NO_PRIVATE_EQUITY_SPONSOR", null)).toBe("No PE sponsor");
+    expect(sponsorText("NAMED", null)).toBe("Unknown");
+    expect(sponsorSourceUrl("http://example.test/sponsor")).toBeNull();
+    expect(loanListSql(parseLoanFilters({})!, 1)).toContain("registry.borrower_sponsor_read");
   });
 
   it("keeps unknown values and refuses non-SEC links", () => {

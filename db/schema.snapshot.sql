@@ -1067,6 +1067,31 @@ $$;
 
 COMMENT ON FUNCTION obs.check_borrower_name_successor() IS 'A successor must change the rule version, the extraction state, or the normalized text. raw_text may differ when the reason records a capture correction.';
 
+CREATE FUNCTION obs.check_borrower_sponsor() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM evidence.evidence e JOIN raw.artifact a ON a.id = e.artifact_id
+    WHERE e.id = NEW.evidence_id
+      AND a.source_type_code IN ('REVIEWED_SPONSOR_SOURCE', 'SEC_FILING_DOCUMENT')
+      AND a.source_url = NEW.source_url
+      AND e.locator_type IN ('DOCUMENT', 'HTML_ANCHOR')
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = 'BDCI1',
+      MESSAGE = 'sponsor finding requires evidence on the stored source page named by source_url';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM ops.rule_version r
+    WHERE r.id = NEW.rule_version_id AND r.rule_code = 'review.borrower_sponsor'
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = 'BDCI1',
+      MESSAGE = 'sponsor finding requires rule review.borrower_sponsor';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
 CREATE FUNCTION obs.check_exchange_rate() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
@@ -1627,6 +1652,14 @@ BEGIN
   END IF;
   RETURN NEW;
 END
+$$;
+
+CREATE FUNCTION obs.loan_borrower_key(p_text text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$
+  SELECT COALESCE(
+    NULLIF(obs.printed_text_key(regexp_replace(p_text, '\((dba|d/b/a|fka|f/k/a)\s[^()]*\)', '', 'gi')), ''),
+    obs.printed_text_key(p_text))
 $$;
 
 CREATE FUNCTION obs.num_cell_by_label(p_row_id bigint, p_label text) RETURNS text
@@ -5904,15 +5937,17 @@ CREATE TABLE raw.artifact (
     recorded_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT artifact_byte_size_check CHECK ((byte_size >= 0)),
     CONSTRAINT artifact_final_url_check CHECK (
-CASE
-    WHEN (source_type_code = 'FRB_H10_HISTORY'::text) THEN (final_url ~ '^https://www\.federalreserve\.gov/releases/h10/hist/'::text)
+CASE source_type_code
+    WHEN 'FRB_H10_HISTORY'::text THEN (final_url ~ '^https://www\.federalreserve\.gov/releases/h10/hist/'::text)
+    WHEN 'REVIEWED_SPONSOR_SOURCE'::text THEN (final_url ~ '^https://[^[:space:]]+$'::text)
     ELSE (final_url ~ '^https://(www|data|xbrl)\.sec\.gov/'::text)
 END),
     CONSTRAINT artifact_http_status_check CHECK (((http_status >= 100) AND (http_status <= 599))),
     CONSTRAINT artifact_sha256_check CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT artifact_source_url_check CHECK (
-CASE
-    WHEN (source_type_code = 'FRB_H10_HISTORY'::text) THEN (source_url ~ '^https://www\.federalreserve\.gov/releases/h10/hist/'::text)
+CASE source_type_code
+    WHEN 'FRB_H10_HISTORY'::text THEN (source_url ~ '^https://www\.federalreserve\.gov/releases/h10/hist/'::text)
+    WHEN 'REVIEWED_SPONSOR_SOURCE'::text THEN (source_url ~ '^https://[^[:space:]]+$'::text)
     ELSE (source_url ~ '^https://(www|data|xbrl)\.sec\.gov/'::text)
 END),
     CONSTRAINT artifact_storage_key_check CHECK ((btrim(storage_key) <> ''::text))
@@ -6964,6 +6999,52 @@ ALTER TABLE obs.borrower_name_observation ALTER COLUMN id ADD GENERATED ALWAYS A
     CACHE 1
 );
 
+CREATE TABLE obs.borrower_sponsor (
+    id bigint NOT NULL,
+    borrower_text text NOT NULL,
+    borrower_key text NOT NULL,
+    finding_state text NOT NULL,
+    sponsor_text text,
+    status_note text,
+    quote_raw text NOT NULL,
+    source_url text NOT NULL,
+    source_date date,
+    resolution_state ref.resolution_state NOT NULL,
+    evidence_id bigint NOT NULL,
+    rule_version_id bigint NOT NULL,
+    run_id bigint NOT NULL,
+    supersedes_id bigint,
+    supersede_reason text,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT borrower_sponsor_borrower_key_check CHECK ((borrower_key <> ''::text)),
+    CONSTRAINT borrower_sponsor_borrower_text_check CHECK ((btrim(borrower_text) <> ''::text)),
+    CONSTRAINT borrower_sponsor_finding_state_check CHECK ((finding_state = ANY (ARRAY['NAMED'::text, 'NOT_FOUND'::text, 'NO_PRIVATE_EQUITY_SPONSOR'::text]))),
+    CONSTRAINT borrower_sponsor_key CHECK ((borrower_key = obs.loan_borrower_key(borrower_text))),
+    CONSTRAINT borrower_sponsor_name CHECK (((finding_state = 'NAMED'::text) = (sponsor_text IS NOT NULL))),
+    CONSTRAINT borrower_sponsor_not_self_superseding CHECK ((supersedes_id IS DISTINCT FROM id)),
+    CONSTRAINT borrower_sponsor_quote_raw_check CHECK ((btrim(quote_raw) <> ''::text)),
+    CONSTRAINT borrower_sponsor_resolution CHECK (
+CASE finding_state
+    WHEN 'NAMED'::text THEN (resolution_state = ANY (ARRAY['MATCHED'::ref.resolution_state, 'PROBABLE'::ref.resolution_state]))
+    WHEN 'NOT_FOUND'::text THEN (resolution_state = 'UNRESOLVED'::ref.resolution_state)
+    ELSE (resolution_state = 'MATCHED'::ref.resolution_state)
+END),
+    CONSTRAINT borrower_sponsor_source_url_check CHECK ((source_url ~ '^https://[^[:space:]]+$'::text)),
+    CONSTRAINT borrower_sponsor_sponsor_text_check CHECK (((sponsor_text IS NULL) OR (btrim(sponsor_text) <> ''::text))),
+    CONSTRAINT borrower_sponsor_status_note_check CHECK (((status_note IS NULL) OR (btrim(status_note) <> ''::text)))
+);
+
+COMMENT ON TABLE obs.borrower_sponsor IS 'Append-only. One reviewed sponsor finding for one printed borrower-name key. Not a legal entity. A missing current row is Unknown.';
+
+ALTER TABLE obs.borrower_sponsor ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME obs.borrower_sponsor_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
 CREATE VIEW obs.current_borrower_name_observation AS
  SELECT id,
     position_observation_id,
@@ -6985,6 +7066,28 @@ CREATE VIEW obs.current_borrower_name_observation AS
           WHERE (s.supersedes_id = b.id))));
 
 COMMENT ON VIEW obs.current_borrower_name_observation IS 'The head of each borrower-name chain. One position may have several heads when its cells differ. A head is not a legal entity.';
+
+CREATE VIEW obs.current_borrower_sponsor AS
+ SELECT id,
+    borrower_text,
+    borrower_key,
+    finding_state,
+    sponsor_text,
+    status_note,
+    quote_raw,
+    source_url,
+    source_date,
+    resolution_state,
+    evidence_id,
+    rule_version_id,
+    run_id,
+    supersedes_id,
+    supersede_reason,
+    recorded_at
+   FROM obs.borrower_sponsor s
+  WHERE (NOT (EXISTS ( SELECT 1
+           FROM obs.borrower_sponsor n
+          WHERE (n.supersedes_id = s.id))));
 
 CREATE TABLE obs.exchange_rate (
     id bigint NOT NULL,
@@ -8670,6 +8773,15 @@ CREATE VIEW registry.borrower_observation_listing AS
   WHERE ((d.state = 'MATCHED'::ref.resolution_state) AND (d.legal_entity_id IS NOT NULL) AND (b.source_column_label = 'Investment, Identifier Axis'::text) AND (b.extraction_state = 'EXTRACTED'::text));
 
 COMMENT ON VIEW registry.borrower_observation_listing IS 'Phase 10-min borrower observations. One row per MATCHED name observation. No cost, fair value, or invented instrument attributes. A missing date is absent, not zero. Filing registrant status is resolved per filing_id (LINKED/MULTIPLE/UNKNOWN) without scanning all filing_registrant_link heads.';
+
+CREATE VIEW registry.borrower_sponsor_read AS
+ SELECT borrower_key,
+    finding_state,
+    sponsor_text,
+    status_note,
+    source_url,
+    (source_date)::text AS source_date
+   FROM obs.current_borrower_sponsor;
 
 CREATE TABLE registry.filing_relationship_decision (
     id bigint NOT NULL,
@@ -11290,6 +11402,9 @@ ALTER TABLE ONLY identity."position"
 ALTER TABLE ONLY obs.borrower_name_observation
     ADD CONSTRAINT borrower_name_observation_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY obs.borrower_sponsor
+    ADD CONSTRAINT borrower_sponsor_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY obs.exchange_rate
     ADD CONSTRAINT exchange_rate_pkey PRIMARY KEY (id);
 
@@ -11635,6 +11750,10 @@ CREATE INDEX borrower_name_observation_subject_idx ON obs.borrower_name_observat
 
 CREATE UNIQUE INDEX borrower_name_observation_supersedes_once ON obs.borrower_name_observation USING btree (supersedes_id) WHERE (supersedes_id IS NOT NULL);
 
+CREATE INDEX borrower_sponsor_subject_idx ON obs.borrower_sponsor USING btree (borrower_key);
+
+CREATE UNIQUE INDEX borrower_sponsor_supersedes_once ON obs.borrower_sponsor USING btree (supersedes_id) WHERE (supersedes_id IS NOT NULL);
+
 CREATE INDEX exchange_rate_subject_idx ON obs.exchange_rate USING btree (currency, rate_date);
 
 CREATE UNIQUE INDEX exchange_rate_supersedes_once ON obs.exchange_rate USING btree (supersedes_id) WHERE (supersedes_id IS NOT NULL);
@@ -11817,6 +11936,8 @@ CREATE TRIGGER check_supersession BEFORE INSERT ON identity.legal_entity_identif
 
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.borrower_name_observation FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
 
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.borrower_sponsor FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
+
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.exchange_rate FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
 
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.field_value_corroboration FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
@@ -11848,6 +11969,8 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.soi_row_classifica
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON obs.soi_row_observation FOR EACH ROW EXECUTE FUNCTION ops.forbid_mutation();
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.borrower_name_observation FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.borrower_sponsor FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON obs.exchange_rate FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_mutation();
 
@@ -11883,6 +12006,8 @@ CREATE TRIGGER check_borrower_name_observation BEFORE INSERT ON obs.borrower_nam
 
 CREATE TRIGGER check_borrower_name_successor BEFORE INSERT ON obs.borrower_name_observation FOR EACH ROW EXECUTE FUNCTION obs.check_borrower_name_successor();
 
+CREATE TRIGGER check_borrower_sponsor BEFORE INSERT ON obs.borrower_sponsor FOR EACH ROW EXECUTE FUNCTION obs.check_borrower_sponsor();
+
 CREATE TRIGGER check_exchange_rate BEFORE INSERT ON obs.exchange_rate FOR EACH ROW EXECUTE FUNCTION obs.check_exchange_rate();
 
 CREATE TRIGGER check_fact_group_member_evidence BEFORE INSERT ON obs.position_observation_group_member FOR EACH ROW EXECUTE FUNCTION obs.check_fact_group_member_evidence();
@@ -11916,6 +12041,8 @@ CREATE TRIGGER check_soi_row_classification BEFORE INSERT ON obs.soi_row_classif
 CREATE TRIGGER check_soi_row_observation BEFORE INSERT ON obs.soi_row_observation FOR EACH ROW EXECUTE FUNCTION obs.check_soi_row_observation();
 
 CREATE TRIGGER check_supersession BEFORE INSERT ON obs.borrower_name_observation FOR EACH ROW EXECUTE FUNCTION ops.check_supersession('position_observation_id,evidence_id,name_source,source_column_label,source_column_position', 'single_chain');
+
+CREATE TRIGGER check_supersession BEFORE INSERT ON obs.borrower_sponsor FOR EACH ROW EXECUTE FUNCTION ops.check_supersession('borrower_key', 'single_chain');
 
 CREATE TRIGGER check_supersession BEFORE INSERT ON obs.exchange_rate FOR EACH ROW EXECUTE FUNCTION ops.check_supersession('currency, rate_date', 'single_chain');
 
@@ -12399,6 +12526,18 @@ ALTER TABLE ONLY obs.borrower_name_observation
 
 ALTER TABLE ONLY obs.borrower_name_observation
     ADD CONSTRAINT borrower_name_observation_supersedes_id_fkey FOREIGN KEY (supersedes_id) REFERENCES obs.borrower_name_observation(id);
+
+ALTER TABLE ONLY obs.borrower_sponsor
+    ADD CONSTRAINT borrower_sponsor_evidence_id_fkey FOREIGN KEY (evidence_id) REFERENCES evidence.evidence(id);
+
+ALTER TABLE ONLY obs.borrower_sponsor
+    ADD CONSTRAINT borrower_sponsor_rule_version_id_fkey FOREIGN KEY (rule_version_id) REFERENCES ops.rule_version(id);
+
+ALTER TABLE ONLY obs.borrower_sponsor
+    ADD CONSTRAINT borrower_sponsor_run_id_fkey FOREIGN KEY (run_id) REFERENCES ops.run(id);
+
+ALTER TABLE ONLY obs.borrower_sponsor
+    ADD CONSTRAINT borrower_sponsor_supersedes_id_fkey FOREIGN KEY (supersedes_id) REFERENCES obs.borrower_sponsor(id);
 
 ALTER TABLE ONLY obs.exchange_rate
     ADD CONSTRAINT exchange_rate_evidence_id_fkey FOREIGN KEY (evidence_id) REFERENCES evidence.evidence(id);
@@ -13207,6 +13346,9 @@ GRANT ALL ON FUNCTION identity.verify_legal_entity_identifier(p_legal_entity_id 
 REVOKE ALL ON FUNCTION identity.withdraw_legal_entity_identifier(p_legal_entity_id uuid, p_scheme text, p_relationship_role text, p_raw_value text, p_decided_by text, p_supersede_reason text, p_evidence_id bigint, p_researcher_citation_url text, p_researcher_citation_title text, p_researcher_citation_excerpt text, p_expected_current_id bigint, p_copy_evidence_from_tip boolean) FROM PUBLIC;
 GRANT ALL ON FUNCTION identity.withdraw_legal_entity_identifier(p_legal_entity_id uuid, p_scheme text, p_relationship_role text, p_raw_value text, p_decided_by text, p_supersede_reason text, p_evidence_id bigint, p_researcher_citation_url text, p_researcher_citation_title text, p_researcher_citation_excerpt text, p_expected_current_id bigint, p_copy_evidence_from_tip boolean) TO resolution_writer;
 
+GRANT ALL ON FUNCTION obs.loan_borrower_key(p_text text) TO bdc_pipeline_writer;
+GRANT ALL ON FUNCTION obs.loan_borrower_key(p_text text) TO bdc_reader;
+
 REVOKE ALL ON FUNCTION ops.abandon_num_currency_bind_run(p_run_id bigint, p_actor text, p_reason text) FROM PUBLIC;
 GRANT ALL ON FUNCTION ops.abandon_num_currency_bind_run(p_run_id bigint, p_actor text, p_reason text) TO bdc_pipeline_writer;
 
@@ -13495,8 +13637,15 @@ GRANT SELECT,INSERT ON TABLE obs.borrower_name_observation TO bdc_pipeline_write
 
 GRANT USAGE ON SEQUENCE obs.borrower_name_observation_id_seq TO bdc_pipeline_writer;
 
+GRANT SELECT,INSERT ON TABLE obs.borrower_sponsor TO bdc_pipeline_writer;
+
+GRANT USAGE ON SEQUENCE obs.borrower_sponsor_id_seq TO bdc_pipeline_writer;
+
 GRANT SELECT ON TABLE obs.current_borrower_name_observation TO bdc_pipeline_writer;
 GRANT SELECT ON TABLE obs.current_borrower_name_observation TO bdc_reader;
+
+GRANT SELECT ON TABLE obs.current_borrower_sponsor TO bdc_pipeline_writer;
+GRANT SELECT ON TABLE obs.current_borrower_sponsor TO bdc_reader;
 
 GRANT SELECT,INSERT ON TABLE obs.exchange_rate TO bdc_pipeline_writer;
 
@@ -13704,6 +13853,9 @@ GRANT SELECT,INSERT ON TABLE validation.validation_result TO bdc_pipeline_writer
 
 GRANT SELECT ON TABLE registry.borrower_observation_listing TO bdc_pipeline_writer;
 GRANT SELECT ON TABLE registry.borrower_observation_listing TO bdc_reader;
+
+GRANT SELECT ON TABLE registry.borrower_sponsor_read TO bdc_pipeline_writer;
+GRANT SELECT ON TABLE registry.borrower_sponsor_read TO bdc_reader;
 
 GRANT SELECT,INSERT ON TABLE registry.filing_relationship_decision TO bdc_pipeline_writer;
 
