@@ -1,5 +1,5 @@
 import {
-  amountText, convertedText, filingSummary, rateSourceUrl, rateText, loanSourceUrl, loanText, LOANS_PAGE_SIZE, LOANS_READ_ERROR, maturityNote, maturityText, percentText, pikNote, valueText,
+  amountText, convertedText, filingSummary, rateSourceUrl, rateText, loanSourceUrl, loanText, LOANS_PAGE_SIZE, LOANS_READ_ERROR, maturityNote, maturityText, percentText, pikNote, sponsorText, sponsorSourceUrl, valueText,
   pikSummary, spreadSummary, spreadText, type Lender, type LoanCoverage, type LoanFilters, type LoanGroup, type LoanRow,
 } from "@/lib/loan-maturities";
 import { requireAuthenticatedUser } from "@/server/auth/access";
@@ -87,7 +87,10 @@ total AS (
   SELECT k, jsonb_agg(jsonb_build_object('currency', principal_currency, 'amount', amount) ORDER BY principal_currency NULLS LAST) AS totals
   FROM (SELECT k, principal_currency, trim_scale(sum(principal_amount))::text AS amount
         FROM hits WHERE has_amount AND k IN (SELECT k FROM shown) GROUP BY k, principal_currency) c
-  GROUP BY k)
+  GROUP BY k),
+sponsor AS (
+  SELECT borrower_key AS k, finding_state, sponsor_text, status_note, source_url, source_date
+  FROM registry.borrower_sponsor_read WHERE borrower_key IN (SELECT k FROM shown))
 SELECT jsonb_build_object(
   'total', (SELECT count(*) FROM hits),
   'borrowers', (SELECT count(*) FROM grp),
@@ -103,8 +106,10 @@ SELECT jsonb_build_object(
     FROM base WHERE listing_state = 'CURRENT' GROUP BY registrant_cik) c), '[]'::jsonb),
   'groups', COALESCE((SELECT jsonb_agg(jsonb_build_object(
       'borrower', s.name, 'missing', s.missing, 'value_state', s.value_state, 'value_percent', s.value_percent, 'changed', s.changed, 'total_usd', s.total_usd,
-      'totals', COALESCE(t.totals, '[]'::jsonb), 'loans', l.loans) ORDER BY s.ord)
-    FROM shown s JOIN loan l ON l.k = s.k LEFT JOIN total t ON t.k = s.k), '[]'::jsonb)
+      'totals', COALESCE(t.totals, '[]'::jsonb), 'loans', l.loans,
+      'sponsor_state', p.finding_state, 'sponsor_text', p.sponsor_text, 'sponsor_note', p.status_note,
+      'sponsor_url', p.source_url, 'sponsor_date', p.source_date) ORDER BY s.ord)
+    FROM shown s JOIN loan l ON l.k = s.k LEFT JOIN total t ON t.k = s.k LEFT JOIN sponsor p ON p.k = s.k), '[]'::jsonb)
 );
 RESET ROLE;
 `;
@@ -176,6 +181,12 @@ function groupFrom(group: Json, tickers: Json): LoanGroup | null {
     value: valueText(text(group.value_state), text(group.value_percent)),
     nonAccrual: loans.filter((loan) => loan.nonAccrual).length,
     changed: group.changed === true,
+    sponsor: {
+      text: sponsorText(text(group.sponsor_state), text(group.sponsor_text)),
+      note: text(group.sponsor_note),
+      date: text(group.sponsor_date),
+      url: sponsorSourceUrl(text(group.sponsor_url)),
+    },
     loans,
   };
 }

@@ -560,3 +560,8 @@ are not repayments.
 `registry.loan_line_usd` derives the US dollar amount of a non-dollar principal. A line without a stated
 currency or a published rate has no row, which is unknown and not zero. `value_state` in
 `registry.loan_maturity_list` still compares the reported currencies.
+
+`obs.borrower_sponsor` is append-only: one reviewed sponsor finding for one printed borrower-name
+key (ADR 0026). The key is the loan-list grouping key, not a legal entity. `NAMED` keeps the
+sponsor text. `NOT_FOUND` and `NO_PRIVATE_EQUITY_SPONSOR` keep no sponsor name. A borrower with
+no current row is Unknown. `registry.borrower_sponsor_read` is the list read path.

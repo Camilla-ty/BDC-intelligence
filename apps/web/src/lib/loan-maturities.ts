@@ -6,7 +6,7 @@ export const LOANS_READ_ERROR = "The loan list could not be read.";
 export const LOANS_INVALID_FILTER = "A filter value is not valid. No loan was queried.";
 export const LOANS_EMPTY = "No loan line matches these filters. A missing loan is not zero exposure.";
 export const LOANS_NOTE =
-  "Dates and amounts are as printed in each BDC's latest loaded filing. Loans are grouped by printed borrower name, ignoring punctuation and trading or former names in brackets. That is not a verified legal entity.";
+  "Dates and amounts are as printed in each BDC's latest loaded filing. Loans are grouped by printed borrower name, ignoring punctuation and trading or former names in brackets. That is not a verified legal entity. A sponsor is a reviewed finding from its cited source. A borrower with no review shows Unknown.";
 export const LOANS_TOTAL_NOTE =
   "Borrower rows summarize the loans matching your filters. A * marks a note: hover over it or open the row to read it. Total principal is calculated here, and is Unknown when any of those loans has no single reported amount. Spread and PIK show the lowest and highest reported rate. Value is fair value as a percentage of principal, both as reported by the BDC and often rounded. Amounts in other currencies are converted to US dollars at the Federal Reserve rate for the filing date and marked ≈. The BDC may have used a slightly different rate. Without a stated currency nothing is converted. Where the filing gives a full interest rate but no spread, that rate is shown and marked All-in rate. See filing means the loan has PIK but no separate spread is tagged. Non-accrual means the BDC marks the loan that way in its latest filing.";
 export const LOANS_GONE_NOTE =
@@ -71,6 +71,8 @@ export type LoanGroup = {
   pik: Summary;
   filing: Summary & { url: string | null };
   changed: boolean;
+  /** Reviewed sponsor finding. Missing review is Unknown. */
+  sponsor: { text: string; note: string | null; date: string | null; url: string | null };
   loans: LoanRow[];
 };
 
@@ -212,6 +214,25 @@ export function maturityNote(change: string, prior: string | null): string | nul
 
 export function pikNote(change: string | null): string | null {
   return change == null ? null : (PIK_NOTES[change] ?? null);
+}
+
+/** Reviewed sponsor text. No row, or a name without a finding, stays Unknown. */
+export function sponsorText(state: string | null, name: string | null): string {
+  if (state === "NAMED" && name != null && name.trim() !== "") return name;
+  if (state === "NOT_FOUND") return "Not found";
+  if (state === "NO_PRIVATE_EQUITY_SPONSOR") return "No PE sponsor";
+  return "Unknown";
+}
+
+/** A sponsor source link is kept only when it is an https URL. */
+export function sponsorSourceUrl(url: string | null): string | null {
+  if (url == null) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.username === "" && parsed.password === "" ? url : null;
+  } catch {
+    return null;
+  }
 }
 
 // The filing opens at the printed row when the row carries a tagged number.
