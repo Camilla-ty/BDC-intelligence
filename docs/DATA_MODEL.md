@@ -565,3 +565,9 @@ currency or a published rate has no row, which is unknown and not zero. `value_s
 key (ADR 0026). The key is the loan-list grouping key, not a legal entity. `NAMED` keeps the
 sponsor text. `NOT_FOUND` and `NO_PRIVATE_EQUITY_SPONSOR` keep no sponsor name. A borrower with
 no current row is Unknown. `registry.borrower_sponsor_read` is the list read path.
+
+`obs.borrower_listing` is append-only: one reviewed listing for one printed borrower-name
+key (ADR 0027). The key is the loan-list grouping key, not a legal entity and not a CIK.
+The row keeps the registrant name, exchange, and symbol as printed. A borrower with no
+current row shows no listing line. That absence is not a finding that the borrower is
+private. `registry.borrower_listing_read` is the list read path.
