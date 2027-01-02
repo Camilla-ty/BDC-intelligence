@@ -14,6 +14,9 @@ function sqlLikeContains(value: string): string {
   return `'%${escaped}%' ESCAPE '\\'`;
 }
 
+// A bracketed trading or former name, for example "(dba NAME)" or "(f/k/a NAME)".
+const OTHER_NAME = "\\((dba|d/b/a|fka|f/k/a)\\s[^()]*\\)";
+
 const VIEW_SQL: Record<LoanFilters["view"], string> = {
   current: "l.listing_state = 'CURRENT'",
   changed: "l.listing_state = 'CURRENT' AND l.maturity_change IN ('LATER', 'EARLIER')",
@@ -29,7 +32,8 @@ const YEAR_SQL: Record<LoanFilters["years"], string> = {
 export function loanListSql(filters: LoanFilters, page: number): string {
   const where = [VIEW_SQL[filters.view], YEAR_SQL[filters.years]];
   if (/^[0-9]{10}$/.test(filters.cik)) where.push(`l.registrant_cik = '${filters.cik}'`);
-  if (filters.search !== "") where.push(`l.borrower_text ILIKE ${sqlLikeContains(filters.search)}`);
+  // A name only one BDC prints still finds every loan of that group. ARRAY runs the lookup once; IN was 5x slower.
+  if (filters.search !== "") where.push(`l.k = ANY (ARRAY(SELECT k FROM base WHERE borrower_text ILIKE ${sqlLikeContains(filters.search)}))`);
   if (filters.nonAccrual) where.push("l.accrual_state = 'NON_ACCRUAL'");
   if (filters.pik) where.push("l.pik_state = 'REPORTED' AND l.pik_rate > 0");
   const offset = (Number.isSafeInteger(page) && page >= 1 ? page - 1 : 0) * LOANS_PAGE_SIZE;
@@ -37,10 +41,11 @@ export function loanListSql(filters: LoanFilters, page: number): string {
 SET statement_timeout = '30s';
 WITH base AS MATERIALIZED (
   SELECT m.*, u.principal_usd AS converted_usd, u.quote_basis, u.rate_raw, u.rate_date, u.rate_url,
-         CASE WHEN m.principal_currency = 'USD' THEN m.principal_amount ELSE u.principal_usd END AS usd_amount
+         CASE WHEN m.principal_currency = 'USD' THEN m.principal_amount ELSE u.principal_usd END AS usd_amount,
+         COALESCE(NULLIF(obs.printed_text_key(regexp_replace(m.borrower_text, '${OTHER_NAME}', '', 'gi')), ''), obs.printed_text_key(m.borrower_text)) AS k
   FROM registry.loan_maturity_list m LEFT JOIN registry.loan_line_usd u USING (line_id)),
 hits AS MATERIALIZED (
-  SELECT l.*, obs.printed_text_key(l.borrower_text) AS k,
+  SELECT l.*,
          l.maturity_year * 10000 + l.maturity_month * 100 + COALESCE(l.maturity_day, 99) AS due,
          COALESCE(l.principal_state = 'REPORTED' AND l.principal_amount IS NOT NULL, false) AS has_amount,
          -- Fair value is compared with principal in its own currency, converted only when that is US dollars.
@@ -50,7 +55,7 @@ hits AS MATERIALIZED (
               THEN CASE WHEN l.converted_usd = 0 THEN 'NO_BALANCE' ELSE 'COMPUTED' END ELSE l.value_state END AS shown_state
   FROM base l WHERE ${where.join(" AND ")}),
 grp AS MATERIALIZED (
-  SELECT k, min(due) AS due, min(borrower_text) AS name, count(*) FILTER (WHERE NOT has_amount) AS missing,
+  SELECT k, min(due) AS due, COALESCE(min(borrower_text) FILTER (WHERE borrower_text ~* '${OTHER_NAME}'), min(borrower_text)) AS name, count(*) FILTER (WHERE NOT has_amount) AS missing,
          CASE WHEN bool_or(shown_state = 'UNKNOWN') THEN 'UNKNOWN'
               WHEN bool_or(shown_state = 'CURRENCY_DIFFERS') OR count(DISTINCT fair_value_currency) > 1 THEN 'CURRENCY_DIFFERS'
               WHEN sum(basis) = 0 THEN 'NO_BALANCE' ELSE 'COMPUTED' END AS value_state,
